@@ -1,0 +1,229 @@
+"""
+Mazdor - Step 4: Add bash tool
+Now the agent can run shell commands on your computer.
+"""
+
+import asyncio
+import subprocess
+from pathlib import Path
+from dotenv import load_dotenv
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.models.groq import GroqModel
+
+# Load API key from .env
+load_dotenv()
+
+# Create the model (Groq + Qwen 3.6 27B)
+model = GroqModel("qwen/qwen3.6-27b")
+
+# Create the agent with a system prompt
+agent = Agent(
+    model,
+    system_prompt="You are Mazdor, a coding agent. You can read files to help the user understand code.",
+)
+
+
+# ---- TOOL: read_file ----
+# This is how Pydantic AI registers tools.
+# The decorator @agent.tool tells Pydantic AI:
+#   1. Generate a JSON schema from the type hints (path: str)
+#   2. Send that schema to the LLM so it knows this tool exists
+#   3. When LLM calls it, execute this function and feed result back
+#
+# In YOUR schedule agent, you wrote the schema manually (~80 lines).
+# Here, the type hints DO it for you. That's the framework magic.
+
+@agent.tool
+def read_file(ctx: RunContext, path: str) -> str:
+    """Read the contents of a file and return it as text.
+
+    Args:
+        path: The path to the file to read.
+    """
+    print(f"  🔧 [tool call] read_file(path='{path}')")
+    try:
+        file_path = Path(path)
+        if not file_path.exists():
+            return f"Error: File '{path}' does not exist."
+        if not file_path.is_file():
+            return f"Error: '{path}' is not a file."
+        content = file_path.read_text(encoding="utf-8")
+        return content
+    except Exception as e:
+        return f"Error reading file: {e}"
+
+
+# ---- TOOL: write_file ----
+# Creates a new file or overwrites an existing one.
+
+@agent.tool
+def write_file(ctx: RunContext, path: str, content: str) -> str:
+    """Create or overwrite a file with the given content.
+
+    Args:
+        path: The path to the file to write.
+        content: The text content to write into the file.
+    """
+    print(f"  🔧 [tool call] write_file(path='{path}', content='{content[:50]}...')")
+    try:
+        file_path = Path(path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        return f"Successfully wrote to '{path}' ({len(content)} characters)."
+    except Exception as e:
+        return f"Error writing file: {e}"
+
+
+# ---- TOOL: edit_file ----
+# Surgical find-and-replace. Finds an exact string in a file and replaces it.
+# The LLM reads the file first, then calls edit with the exact text to change.
+# Rules:
+#   - old_string must match EXACTLY (whitespace included)
+#   - Must match exactly ONE place in the file (0 = not found, 2+ = ambiguous)
+
+@agent.tool
+def edit_file(ctx: RunContext, path: str, old_string: str, new_string: str) -> str:
+    """Edit a file by replacing an exact string with a new string.
+
+    Args:
+        path: The path to the file to edit.
+        old_string: The exact text to find in the file (must be unique).
+        new_string: The text to replace it with.
+    """
+    print(f"  🔧 [tool call] edit_file(path='{path}')")
+    print(f"      old: '{old_string[:60]}...'")
+    print(f"      new: '{new_string[:60]}...'")
+    try:
+        file_path = Path(path)
+        if not file_path.exists():
+            return f"Error: File '{path}' does not exist."
+
+        content = file_path.read_text(encoding="utf-8")
+
+        # Count occurrences
+        count = content.count(old_string)
+        if count == 0:
+            return f"Error: Could not find the text in '{path}'. Make sure it matches exactly."
+        if count > 1:
+            return f"Error: Found {count} matches in '{path}'. The text must be unique. Include more context."
+
+        # Replace
+        new_content = content.replace(old_string, new_string, 1)
+        file_path.write_text(new_content, encoding="utf-8")
+        return f"Successfully edited '{path}' (replaced 1 occurrence)."
+    except Exception as e:
+        return f"Error editing file: {e}"
+
+
+# ---- DANGEROUS COMMANDS LIST ----
+# Commands that could damage your system. Agent must ask before running these.
+DANGEROUS_PATTERNS = [
+    "del ", "del/", "rmdir", "rm ", "rm -",     # deleting
+    "format", "diskpart",                        # disk operations
+    "shutdown", "restart",                       # system power
+    "reg ", "regedit",                           # registry
+    "net user", "net localgroup",                # user management
+    "takeown", "icacls",                         # permissions
+    "powershell -enc", "iex(",                   # encoded/remote execution
+    "curl | bash", "wget | bash",               # pipe to shell
+    "> nul", "2>nul",                           # hiding output (suspicious)
+    "taskkill",                                  # killing processes
+]
+
+
+def is_dangerous(command: str) -> bool:
+    """Check if a command matches any dangerous pattern."""
+    cmd_lower = command.lower()
+    return any(pattern in cmd_lower for pattern in DANGEROUS_PATTERNS)
+
+
+# ---- TOOL: bash ----
+# The most powerful tool. Runs any shell command.
+# Asks permission ONLY for dangerous commands. Safe ones run automatically.
+
+@agent.tool
+def bash(ctx: RunContext, command: str) -> str:
+    """Run a shell command and return the output.
+
+    Args:
+        command: The shell command to execute.
+    """
+    print(f"  🔧 [tool call] bash(command='{command}')")
+
+    # Check if dangerous — ask permission
+    if is_dangerous(command):
+        print(f"  ⚠️  DANGEROUS COMMAND DETECTED!")
+        answer = input(f"  ⚠️  Allow '{command}'? [y/n]: ").strip().lower()
+        if answer != "y":
+            print(f"  ❌ Command denied by user.")
+            return "Error: Command was denied by the user for safety reasons."
+
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=30,  # kill if takes more than 30 seconds
+        )
+        output = ""
+        if result.stdout:
+            output += result.stdout
+        if result.stderr:
+            output += f"\nSTDERR:\n{result.stderr}"
+        output += f"\nExit code: {result.returncode}"
+        return output if output.strip() else f"Command completed. Exit code: {result.returncode}"
+    except subprocess.TimeoutExpired:
+        return "Error: Command timed out after 30 seconds."
+    except Exception as e:
+        return f"Error running command: {e}"
+
+
+async def main():
+    print("\n🔨 Mazdor - Coding Agent")
+    print("Type 'exit' to quit.\n")
+
+    # Session memory — carries messages across turns
+    message_history = []
+
+    while True:
+        prompt = input("🔨 > ")
+
+        if prompt.strip().lower() in ("exit", "quit", "q"):
+            print("Bye!")
+            break
+
+        if not prompt.strip():
+            continue
+
+        # Debug: show raw message history
+        if prompt.strip().lower() == "debug":
+            print(f"\n--- MESSAGE HISTORY ({len(message_history)} messages) ---")
+            for i, msg in enumerate(message_history):
+                print(f"  [{i}] {type(msg).__name__}: {str(msg)[:150]}")
+            print("--- END ---\n")
+            continue
+
+        # Debug: show message history size
+        print(f"  📊 [history: {len(message_history)} messages]")
+
+        try:
+            # Pass message_history so the agent remembers previous turns
+            result = await agent.run(prompt, message_history=message_history)
+
+            # Update history with everything that happened this turn
+            message_history = result.all_messages()
+
+            print(f"\n{result.output}\n")
+
+        except Exception as e:
+            print(f"\n  ❌ Error: {e}")
+            print(f"  📊 History had {len(message_history)} messages. Dumping types:")
+            for i, msg in enumerate(message_history):
+                print(f"    [{i}] {type(msg).__name__}: {str(msg)[:80]}...")
+            print("\n  Clearing history to recover.\n")
+            message_history = []
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
