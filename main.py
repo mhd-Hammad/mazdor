@@ -200,6 +200,29 @@ async def main():
     # Session memory — carries messages across turns
     message_history = []
 
+    # ---- SESSION LOG SETUP ----
+    # Create sessions folder
+    sessions_dir = Path(".mazdor/sessions")
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+
+    # Each run = one session file (timestamped + uuid)
+    session_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    session_file = sessions_dir / f"{session_id}.jsonl"
+
+    # Write session metadata as first line
+    meta = {"type": "session", "session_id": session_id, "cwd": str(Path(".").resolve()), "created_at": datetime.now(timezone.utc).isoformat()}
+    with session_file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(meta) + "\n")
+
+    print(f"  📝 Session: {session_id}\n")
+
+    # TODO: Add --resume flag to load a previous session's messages on startup.
+    # Would read the JSONL file and populate message_history with last N messages.
+    # Skipping for now to avoid token overflow on small context models.
+
+    # Max messages to keep in context (prevents token overflow)
+    MAX_HISTORY = 12
+
     while True:
         prompt = input("🔨 > ")
 
@@ -218,7 +241,11 @@ async def main():
             print("--- END ---\n")
             continue
 
-        # Debug: show message history size
+        # Trim history if too long (simple compaction: keep recent)
+        if len(message_history) > MAX_HISTORY:
+            message_history = message_history[-MAX_HISTORY:]
+            print(f"  ✂️  [trimmed history to {MAX_HISTORY} messages]")
+
         print(f"  📊 [history: {len(message_history)} messages]")
 
         try:
@@ -231,14 +258,19 @@ async def main():
             # Update history with everything that happened this turn
             message_history = result.all_messages()
 
+            # ---- SAVE TO SESSION LOG ----
+            # Append the new messages from this turn to the JSONL file
+            new_messages = result.new_messages()
+            if new_messages:
+                entry = {"type": "messages", "messages": [str(m) for m in new_messages]}
+                with session_file.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry) + "\n")
+
             print(f"\n{result.output}\n")
 
         except Exception as e:
             print(f"\n  ❌ Error: {e}")
-            print(f"  📊 History had {len(message_history)} messages. Dumping types:")
-            for i, msg in enumerate(message_history):
-                print(f"    [{i}] {type(msg).__name__}: {str(msg)[:80]}...")
-            print("\n  Clearing history to recover.\n")
+            print(f"  Clearing history to recover.\n")
             message_history = []
 
 
