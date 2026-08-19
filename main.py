@@ -1,15 +1,20 @@
 """
-Mazdor - Step 4: Add bash tool
-Now the agent can run shell commands on your computer.
+Mazdor - A coding agent built with Pydantic AI
+Features: 4 core tools, AgentDeps, event system, session log, todo planning
 """
 
 import asyncio
 import subprocess
+import json
+import uuid
 from pathlib import Path
-from dataclasses import dataclass
+from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from typing import Callable, Literal
 from dotenv import load_dotenv
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models.groq import GroqModel
+from pydantic import BaseModel
 
 # Load API key from .env
 load_dotenv()
@@ -17,11 +22,23 @@ load_dotenv()
 
 # ---- AGENT DEPS ----
 # This is the "backpack" that every tool receives via ctx.deps.
-# Right now it only has cwd. We'll add more later (emit, permissions).
+# Contains: where to work (cwd), how to communicate (emit, ask_permission), and task plan.
+
+
+# Task model — validated by Pydantic when LLM sends tasks
+class Task(BaseModel):
+    description: str
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+
 
 @dataclass
 class AgentDeps:
-    cwd: Path  # working directory — all file paths resolve from here
+    cwd: Path                                          # working directory
+    emit: Callable[[str], None] = lambda msg: print(f"  🔧 {msg}")  # how to show events
+    ask_permission: Callable[[str], bool] = lambda cmd: (
+        input(f"  ⚠️  Allow '{cmd}'? [y/n]: ").strip().lower() == "y"
+    )  # how to ask human for permission
+    task_store: list = field(default_factory=list)      # the agent's current plan
 
 
 # Create the model (Groq + Qwen 3.6 27B)
@@ -32,7 +49,17 @@ model = GroqModel("qwen/qwen3.6-27b")
 agent = Agent(
     model,
     deps_type=AgentDeps,
-    system_prompt="You are Mazdor, a coding agent. You can read files to help the user understand code.",
+    system_prompt=(
+        "You are Mazdor, a coding agent running on Windows.\n"
+        "You help users write, read, edit, and run code.\n\n"
+        "Rules:\n"
+        "- Use WINDOWS commands: dir (not ls), type (not cat), del (not rm)\n"
+        "- Keep responses short and to the point\n"
+        "- Only read files when necessary for the task\n"
+        "- When editing code, use edit_file for small changes, write_file only for new files\n"
+        "- For multi-step tasks, use todo_write first to create a plan, then work through it\n"
+        "- Update the plan with todo_write as you complete steps\n"
+    ),
 )
 
 
@@ -53,7 +80,7 @@ def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
     Args:
         path: The path to the file to read.
     """
-    print(f"  🔧 [tool call] read_file(path='{path}')")
+    ctx.deps.emit(f"read_file(path='{path}')")
     try:
         file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         if not file_path.exists():
@@ -77,7 +104,7 @@ def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
         path: The path to the file to write.
         content: The text content to write into the file.
     """
-    print(f"  🔧 [tool call] write_file(path='{path}', content='{content[:50]}...')")
+    ctx.deps.emit(f"write_file(path='{path}', {len(content)} chars)")
     try:
         file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,9 +130,9 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
         old_string: The exact text to find in the file (must be unique).
         new_string: The text to replace it with.
     """
-    print(f"  🔧 [tool call] edit_file(path='{path}')")
-    print(f"      old: '{old_string[:60]}...'")
-    print(f"      new: '{new_string[:60]}...'")
+    ctx.deps.emit(f"edit_file(path='{path}')")
+    ctx.deps.emit(f"  old: '{old_string[:50]}...'")
+    ctx.deps.emit(f"  new: '{new_string[:50]}...'")
     try:
         file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         if not file_path.exists():
@@ -126,6 +153,25 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
         return f"Successfully edited '{path}' (replaced 1 occurrence)."
     except Exception as e:
         return f"Error editing file: {e}"
+
+
+# ---- TOOL: todo_write ----
+# The agent writes its plan here. Overwrites the entire list each time.
+# This keeps the plan fresh — no drift from the LLM's actual intent.
+
+@agent.tool
+def todo_write(ctx: RunContext[AgentDeps], tasks: list[Task]) -> str:
+    """Write or update the task plan. Send the FULL list every time.
+
+    Args:
+        tasks: The complete list of tasks with their current status.
+    """
+    ctx.deps.task_store[:] = tasks  # overwrite in place
+    ctx.deps.emit("📋 Plan updated:")
+    for t in tasks:
+        icon = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}[t.status]
+        ctx.deps.emit(f"  {icon} {t.description}")
+    return f"Updated task list ({len(tasks)} task(s))."
 
 
 # ---- DANGEROUS COMMANDS LIST ----
@@ -161,14 +207,13 @@ def bash(ctx: RunContext[AgentDeps], command: str) -> str:
     Args:
         command: The shell command to execute.
     """
-    print(f"  🔧 [tool call] bash(command='{command}')")
+    ctx.deps.emit(f"bash(command='{command}')")
 
-    # Check if dangerous — ask permission
+    # Check if dangerous — ask permission via deps
     if is_dangerous(command):
-        print(f"  ⚠️  DANGEROUS COMMAND DETECTED!")
-        answer = input(f"  ⚠️  Allow '{command}'? [y/n]: ").strip().lower()
-        if answer != "y":
-            print(f"  ❌ Command denied by user.")
+        ctx.deps.emit("⚠️  DANGEROUS COMMAND DETECTED!")
+        if not ctx.deps.ask_permission(command):
+            ctx.deps.emit("❌ Command denied by user.")
             return "Error: Command was denied by the user for safety reasons."
 
     try:
