@@ -41,8 +41,23 @@ class AgentDeps:
     task_store: list = field(default_factory=list)      # the agent's current plan
 
 
-# Create the model (Groq + Qwen 3.6 27B)
-model = GroqModel("qwen/qwen3.6-27b")
+# ---- MODEL BUILDER ----
+# Reads LLM_PROVIDER and LLM_MODEL from .env
+# Change the model by editing .env — no code changes needed.
+import os
+
+def build_model():
+    provider = os.getenv("LLM_PROVIDER", "groq")
+    model_name = os.getenv("LLM_MODEL", "qwen/qwen3.6-27b")
+
+    if provider == "groq":
+        return GroqModel(model_name)
+    else:
+        raise ValueError(f"Unsupported LLM_PROVIDER: {provider}. Supported: groq")
+
+
+# Create the model (config-driven)
+model = build_model()
 
 # Create the agent with a system prompt
 # deps_type tells Pydantic AI: "every tool gets AgentDeps via ctx.deps"
