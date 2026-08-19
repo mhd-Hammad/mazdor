@@ -6,6 +6,7 @@ Now the agent can run shell commands on your computer.
 import asyncio
 import subprocess
 from pathlib import Path
+from dataclasses import dataclass
 from dotenv import load_dotenv
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models.groq import GroqModel
@@ -13,12 +14,24 @@ from pydantic_ai.models.groq import GroqModel
 # Load API key from .env
 load_dotenv()
 
+
+# ---- AGENT DEPS ----
+# This is the "backpack" that every tool receives via ctx.deps.
+# Right now it only has cwd. We'll add more later (emit, permissions).
+
+@dataclass
+class AgentDeps:
+    cwd: Path  # working directory — all file paths resolve from here
+
+
 # Create the model (Groq + Qwen 3.6 27B)
 model = GroqModel("qwen/qwen3.6-27b")
 
 # Create the agent with a system prompt
+# deps_type tells Pydantic AI: "every tool gets AgentDeps via ctx.deps"
 agent = Agent(
     model,
+    deps_type=AgentDeps,
     system_prompt="You are Mazdor, a coding agent. You can read files to help the user understand code.",
 )
 
@@ -34,7 +47,7 @@ agent = Agent(
 # Here, the type hints DO it for you. That's the framework magic.
 
 @agent.tool
-def read_file(ctx: RunContext, path: str) -> str:
+def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
     """Read the contents of a file and return it as text.
 
     Args:
@@ -42,7 +55,7 @@ def read_file(ctx: RunContext, path: str) -> str:
     """
     print(f"  🔧 [tool call] read_file(path='{path}')")
     try:
-        file_path = Path(path)
+        file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         if not file_path.exists():
             return f"Error: File '{path}' does not exist."
         if not file_path.is_file():
@@ -57,7 +70,7 @@ def read_file(ctx: RunContext, path: str) -> str:
 # Creates a new file or overwrites an existing one.
 
 @agent.tool
-def write_file(ctx: RunContext, path: str, content: str) -> str:
+def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
     """Create or overwrite a file with the given content.
 
     Args:
@@ -66,7 +79,7 @@ def write_file(ctx: RunContext, path: str, content: str) -> str:
     """
     print(f"  🔧 [tool call] write_file(path='{path}', content='{content[:50]}...')")
     try:
-        file_path = Path(path)
+        file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
         return f"Successfully wrote to '{path}' ({len(content)} characters)."
@@ -82,7 +95,7 @@ def write_file(ctx: RunContext, path: str, content: str) -> str:
 #   - Must match exactly ONE place in the file (0 = not found, 2+ = ambiguous)
 
 @agent.tool
-def edit_file(ctx: RunContext, path: str, old_string: str, new_string: str) -> str:
+def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string: str) -> str:
     """Edit a file by replacing an exact string with a new string.
 
     Args:
@@ -94,7 +107,7 @@ def edit_file(ctx: RunContext, path: str, old_string: str, new_string: str) -> s
     print(f"      old: '{old_string[:60]}...'")
     print(f"      new: '{new_string[:60]}...'")
     try:
-        file_path = Path(path)
+        file_path = ctx.deps.cwd / path  # ← resolve relative to cwd
         if not file_path.exists():
             return f"Error: File '{path}' does not exist."
 
@@ -142,7 +155,7 @@ def is_dangerous(command: str) -> bool:
 # Asks permission ONLY for dangerous commands. Safe ones run automatically.
 
 @agent.tool
-def bash(ctx: RunContext, command: str) -> str:
+def bash(ctx: RunContext[AgentDeps], command: str) -> str:
     """Run a shell command and return the output.
 
     Args:
@@ -164,7 +177,8 @@ def bash(ctx: RunContext, command: str) -> str:
             shell=True,
             capture_output=True,
             text=True,
-            timeout=30,  # kill if takes more than 30 seconds
+            timeout=30,
+            cwd=ctx.deps.cwd,  # ← run commands FROM the project directory
         )
         output = ""
         if result.stdout:
@@ -208,8 +222,11 @@ async def main():
         print(f"  📊 [history: {len(message_history)} messages]")
 
         try:
-            # Pass message_history so the agent remembers previous turns
-            result = await agent.run(prompt, message_history=message_history)
+            # Create deps with current working directory
+            deps = AgentDeps(cwd=Path(".").resolve())
+
+            # Pass message_history AND deps
+            result = await agent.run(prompt, message_history=message_history, deps=deps)
 
             # Update history with everything that happened this turn
             message_history = result.all_messages()
