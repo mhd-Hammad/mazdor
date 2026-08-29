@@ -1,6 +1,5 @@
 """
 Mazdor — entry point. A coding agent built with Pydantic AI.
-All logic lives in separate modules. This file is just the loop.
 """
 
 import asyncio
@@ -9,7 +8,7 @@ from pathlib import Path
 from config import TOKEN_WINDOW, COMPACT_THRESHOLD, MAX_HISTORY, KEEP_RECENT
 from deps import AgentDeps
 from agent_setup import agent
-import tools  # noqa: F401 — importing registers the tools on the agent
+import tools  # noqa: F401
 from context import estimate_tokens, microcompact
 from memory import summarize_session, append_session_summary
 from skills import load_skills_catalog, format_skill_payload
@@ -19,6 +18,7 @@ from tui import (
     print_response, print_error, print_info, print_success,
     print_skill_loaded, print_skills_list, print_compaction,
     print_trimmed, print_memory_saving, create_prompt_session,
+    print_themes_list, create_spinner, stream_token, stream_end,
 )
 
 
@@ -28,19 +28,16 @@ async def main():
     message_history = []
     cwd = Path(".").resolve()
 
-    # Create session log
     session_id, session_file = create_session(Path(".mazdor/sessions"))
     print_session_id(session_id)
 
-    # Set up prompt with skill autocomplete
     catalog = load_skills_catalog(cwd)
     prompt_session = create_prompt_session(list(catalog.keys()))
 
     while True:
         try:
-            prompt = await prompt_session.prompt_async("🔨 > ")
+            prompt = await prompt_session.prompt_async("\U0001f528 > ")
         except (EOFError, KeyboardInterrupt):
-            # Ctrl+D or Ctrl+C = exit
             prompt = "exit"
 
         # ---- EXIT ----
@@ -69,17 +66,20 @@ async def main():
 
         # ---- SLASH COMMANDS ----
         if prompt.strip().startswith("/"):
-            skill_name = prompt.strip()[1:].lower()
+            cmd = prompt.strip()[1:].lower()
             catalog = load_skills_catalog(cwd)
-            if skill_name in catalog:
-                skill_body = format_skill_payload(catalog[skill_name], cwd=cwd)
-                prompt = f"I'm invoking the '{skill_name}' skill. Follow these instructions:\n\n{skill_body}"
-                print_skill_loaded(skill_name)
-            elif skill_name == "skills":
+            if cmd in catalog:
+                skill_body = format_skill_payload(catalog[cmd], cwd=cwd)
+                prompt = f"I'm invoking the '{cmd}' skill. Follow these instructions:\n\n{skill_body}"
+                print_skill_loaded(cmd)
+            elif cmd == "skills":
                 print_skills_list(catalog)
                 continue
+            elif cmd == "theme":
+                print_themes_list()
+                continue
             else:
-                print_error(f"Unknown skill: '{skill_name}'. Type /skills to see available ones.")
+                print_error(f"Unknown command: '/{cmd}'. Type /skills or /theme.")
                 continue
 
         # ---- MICROCOMPACTION ----
@@ -100,11 +100,46 @@ async def main():
 
         try:
             deps = AgentDeps(cwd=cwd)
-            result = await agent.run(prompt, message_history=message_history, deps=deps)
-            message_history = result.all_messages()
 
-            log_messages(session_file, result.new_messages())
-            print_response(result.output)
+            # ---- STREAMING RESPONSE ----
+            # Use run_stream for token-by-token output.
+            # Falls back to run() if streaming not supported.
+            try:
+                collected_text = ""
+                spinner = create_spinner()
+                spinner.start()
+                first_token = True
+
+                async with agent.run_stream(prompt, message_history=message_history, deps=deps) as stream:
+                    async for text in stream.stream_text(delta=True):
+                        if first_token:
+                            spinner.stop()
+                            console.print()
+                            first_token = False
+                        stream_token(text)
+                        collected_text += text
+
+                if first_token:
+                    # No text was streamed (tool-only response)
+                    spinner.stop()
+
+                stream_end()
+
+                result = stream.result
+                message_history = result.all_messages()
+                log_messages(session_file, result.new_messages())
+
+                # If no text was streamed, the response came through tool calls
+                # Print the final output if we didn't stream it
+                if not collected_text and result.output:
+                    print_response(result.output)
+
+            except AttributeError:
+                # Fallback: run_stream not available in this pydantic-ai version
+                result = await agent.run(prompt, message_history=message_history, deps=deps)
+                message_history = result.all_messages()
+                log_messages(session_file, result.new_messages())
+                print_response(result.output)
 
         except Exception as e:
             print_error(f"Error: {e}")
