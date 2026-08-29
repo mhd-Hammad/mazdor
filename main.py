@@ -78,6 +78,93 @@ BASE_SYSTEM_PROMPT = (
     "  If the user seems confused, explain that the system had to reset due to a token limit.\n"
 )
 
+# ---- SKILLS SYSTEM (Lesson 4: progressive disclosure) ----
+# Skills are workflow packages in .mazdor/skills/<name>/SKILL.md.
+# Tier 1: catalog (one line per skill) — always in system prompt.
+# Tier 2: full SKILL.md body — loaded when user types /<name> or agent calls skill tool.
+# Tier 3: bundled files — agent reads them on demand via read_file or bash.
+
+SKILLS_DIR = ".mazdor/skills"
+
+
+def parse_frontmatter(text: str) -> tuple[dict, str]:
+    """Parse YAML-like frontmatter from a SKILL.md file.
+
+    Returns (metadata_dict, body_text).
+    Frontmatter is between --- markers at the top of the file.
+    """
+    if not text.startswith("---"):
+        return {}, text
+
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return {}, text
+
+    meta = {}
+    for line in parts[1].strip().splitlines():
+        if ":" in line:
+            key, val = line.split(":", 1)
+            meta[key.strip()] = val.strip()
+
+    body = parts[2].strip()
+    return meta, body
+
+
+def load_skills_catalog(cwd: Path) -> dict[str, dict]:
+    """Scan .mazdor/skills/ and return {name: {description, path, meta, body}}.
+
+    Only reads frontmatter for the catalog. The body is available but not
+    injected into the prompt until the skill is invoked (tier 2).
+    """
+    skills_dir = cwd / SKILLS_DIR
+    if not skills_dir.exists():
+        return {}
+
+    catalog = {}
+    for skill_folder in sorted(skills_dir.iterdir()):
+        skill_md = skill_folder / "SKILL.md"
+        if not skill_md.exists():
+            continue
+        try:
+            text = skill_md.read_text(encoding="utf-8")
+            meta, body = parse_frontmatter(text)
+            name = meta.get("name", skill_folder.name)
+            desc = meta.get("description", "No description.")
+            catalog[name] = {
+                "name": name,
+                "description": desc,
+                "path": str(skill_md),
+                "meta": meta,
+                "body": body,
+                "resource_dir": str(skill_folder),
+            }
+        except Exception:
+            continue  # skip broken skill files
+
+    return catalog
+
+
+def format_skill_payload(skill: dict, cwd: Path) -> str:
+    """Format a skill for tier-2 loading: body + manifest of bundled files."""
+    payload = skill["body"]
+
+    # List bundled files (anything in the skill folder that is not SKILL.md)
+    resource_dir = Path(skill["resource_dir"])
+    files = [f.name for f in resource_dir.iterdir()
+             if f.is_file() and f.name != "SKILL.md"]
+
+    if files:
+        rel_dir = resource_dir.relative_to(cwd)
+        listing = "\n".join(f"- {rel_dir}/{name}" for name in files)
+        payload += (
+            f"\n\nBundled files for this skill (use these EXACT paths):\n"
+            f"{listing}\n"
+            "Read them with the `read` tool; run scripts with `bash`."
+        )
+
+    return payload
+
+
 # Create the agent. No static system_prompt — we build it dynamically below.
 # deps_type tells Pydantic AI: "every tool gets AgentDeps via ctx.deps"
 agent = Agent(
@@ -116,12 +203,12 @@ def system_prompt(ctx: RunContext[AgentDeps]) -> str:
         except Exception:
             pass
 
-    # TODO: SKILLS CATALOG (Lesson 4 — not implemented)
-    # Load one-line descriptions from .mazdor/skills/*/SKILL.md frontmatter.
-    # Inject as "# Available Skills" section in the prompt (~1% of window).
-    # Progressive disclosure: tier 1 = catalog (always), tier 2 = SKILL.md body
-    # (on invoke via a `skill` tool), tier 3 = bundled files (on demand via read).
-    # Add a @agent.tool `skill(name)` that loads the full SKILL.md body + file manifest.
+    # LAYER 3c: Skills catalog (tier 1 — one-line descriptions, always loaded).
+    # Full skill body loads only when invoked (tier 2, via /name or the skill tool).
+    catalog = load_skills_catalog(ctx.deps.cwd)
+    if catalog:
+        lines = [f"- /{name}: {s['description']}" for name, s in catalog.items()]
+        prompt += "\n\n# Available Skills (type /name to invoke)\n" + "\n".join(lines)
 
     return prompt
 
@@ -216,6 +303,27 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
         return f"Successfully edited '{path}' (replaced 1 occurrence)."
     except Exception as e:
         return f"Error editing file: {e}"
+
+
+# ---- TOOL: skill ----
+# Tier 2 of progressive disclosure: loads the full SKILL.md body + file manifest.
+# The agent calls this when it decides a skill is relevant, or the harness calls it
+# when the user types /<skill-name>.
+
+@agent.tool
+def skill(ctx: RunContext[AgentDeps], name: str) -> str:
+    """Load a skill by name. Returns the full instructions and bundled file list.
+
+    Args:
+        name: The skill name (e.g. 'new-module', 'code-review', 'test-file').
+    """
+    ctx.deps.emit(f"skill(name='{name}')")
+    catalog = load_skills_catalog(ctx.deps.cwd)
+    found = catalog.get(name)
+    if not found:
+        available = ", ".join(catalog.keys()) if catalog else "none"
+        return f"Error: Skill '{name}' not found. Available: {available}"
+    return format_skill_payload(found, cwd=ctx.deps.cwd)
 
 
 # TODO: LSP INTEGRATION (Lesson 4 — not implemented)
@@ -528,6 +636,31 @@ async def main():
                 print(f"  [{i}] {type(msg).__name__}: {str(msg)[:150]}")
             print("--- END ---\n")
             continue
+
+        # ---- SLASH COMMANDS: /skill-name ----
+        # Intercepts /<name> and loads the skill directly into the prompt.
+        # The skill body becomes part of the user's message so the agent sees
+        # the full instructions for the workflow without using a tool call.
+        if prompt.strip().startswith("/"):
+            skill_name = prompt.strip()[1:].lower()
+            catalog = load_skills_catalog(Path(".").resolve())
+            if skill_name in catalog:
+                skill_body = format_skill_payload(catalog[skill_name], cwd=Path(".").resolve())
+                prompt = f"I'm invoking the '{skill_name}' skill. Follow these instructions:\n\n{skill_body}"
+                print(f"  \U0001f4e6 Loaded skill: {skill_name}")
+            elif skill_name == "skills":
+                # /skills — list all available skills
+                if catalog:
+                    print("\n  Available skills:")
+                    for name, s in catalog.items():
+                        print(f"    /{name} — {s['description']}")
+                    print()
+                else:
+                    print("\n  No skills found in .mazdor/skills/\n")
+                continue
+            else:
+                print(f"  \u274c Unknown skill: '{skill_name}'. Type /skills to see available ones.")
+                continue
 
         # Microcompaction (Lesson 4): fires at 60% of the token window.
         # Elides OLD tool outputs to a placeholder — no LLM call.
