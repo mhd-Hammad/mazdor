@@ -106,6 +106,16 @@ def system_prompt(ctx: RunContext[AgentDeps]) -> str:
         except Exception:
             pass  # never let a memory-file read break the turn
 
+    # LAYER 3b: load .mazdor/MEMORY.md (auto-extracted session summaries).
+    memory_md = ctx.deps.cwd / ".mazdor" / "MEMORY.md"
+    if memory_md.exists():
+        try:
+            memories = memory_md.read_text(encoding="utf-8").strip()
+            if memories:
+                prompt += f"\n\n# From .mazdor/MEMORY.md\n{memories}"
+        except Exception:
+            pass
+
     return prompt
 
 
@@ -371,6 +381,56 @@ def microcompact(messages: list[ModelMessage], keep_recent: int) -> list[ModelMe
     return new_messages if any_changed else messages
 
 
+# ---- MEMORY.MD (session summaries on exit) ----
+SUMMARY_PROMPT = (
+    "You are summarizing a coding session. Write ONE short sentence (max 20 words) "
+    "describing what the user did or asked about. Always provide a summary. "
+    "Examples: 'Created greet.py and ran it successfully.' or 'Explored project structure.'"
+)
+
+
+async def summarize_session(message_history: list) -> str | None:
+    """One LLM call to distill the session into a single sentence."""
+    if len(message_history) < 2:
+        return None
+    try:
+        deps = AgentDeps(cwd=Path(".").resolve())
+        result = await agent.run(
+            SUMMARY_PROMPT,
+            message_history=message_history[-8:],
+            deps=deps,
+        )
+        summary = result.output.strip()
+        if not summary:
+            return None
+        return summary.split("\n")[0].strip() or None
+    except Exception as e:
+        print(f"  \u26a0\ufe0f  Memory save failed: {str(e)[:80]}")
+        return None
+
+
+def append_session_summary(cwd: Path, summary: str) -> None:
+    """Append a dated bullet to .mazdor/MEMORY.md."""
+    memory_file = cwd / ".mazdor" / "MEMORY.md"
+    memory_file.parent.mkdir(parents=True, exist_ok=True)
+    date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    new_line = f"- {date_str}: {summary}"
+    if memory_file.exists():
+        lines = memory_file.read_text(encoding="utf-8").strip().splitlines()
+    else:
+        lines = ["# Session Memory", ""]
+    lines.append(new_line)
+    # Cap at 200 lines (drop oldest bullets)
+    while len(lines) > 200:
+        for i, line in enumerate(lines):
+            if line.startswith("- "):
+                lines.pop(i)
+                break
+        else:
+            break
+    memory_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 async def main():
     print("\n🔨 Mazdor - Coding Agent")
     print("Type 'exit' to quit.\n")
@@ -408,6 +468,14 @@ async def main():
         prompt = input("🔨 > ")
 
         if prompt.strip().lower() in ("exit", "quit", "q"):
+            if message_history:
+                print("  \U0001f4be Saving session memory...")
+                summary = await summarize_session(message_history)
+                if summary:
+                    append_session_summary(Path(".").resolve(), summary)
+                    print(f"  \u2705 Saved: {summary}")
+                else:
+                    print("  \u2796 Nothing saved.")
             print("Bye!")
             break
 

@@ -1,8 +1,10 @@
 # Mazdor Project Rules
 
 Project-specific rules Mazdor reads every session. Add a line here whenever the
-agent repeats a mistake it should have avoided. Keep it high-signal and short —
+agent repeats a mistake it should have avoided. Keep it high-signal and short --
 every line costs tokens on every turn. Do not duplicate the base prompt rules.
+
+
 
 ## Platform
 - Shell is PowerShell. Chain commands with ; not &&.
