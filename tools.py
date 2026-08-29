@@ -1,0 +1,148 @@
+"""
+Mazdor tools — the agent's capabilities. Each tool is registered on the agent.
+"""
+
+import subprocess
+from pathlib import Path
+from pydantic_ai import RunContext
+from agent_setup import agent
+from deps import AgentDeps, Task
+from config import is_dangerous
+from context import truncate_output
+from skills import load_skills_catalog, format_skill_payload
+
+
+# ---- TOOL: read_file ----
+@agent.tool
+def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
+    """Read the contents of a file and return it as text.
+
+    Args:
+        path: The path to the file to read.
+    """
+    ctx.deps.emit(f"read_file(path='{path}')")
+    try:
+        file_path = ctx.deps.cwd / path
+        if not file_path.exists():
+            return f"Error: File '{path}' does not exist."
+        if not file_path.is_file():
+            return f"Error: '{path}' is not a file."
+        content = file_path.read_text(encoding="utf-8")
+        return truncate_output(content)
+    except Exception as e:
+        return f"Error reading file: {e}"
+
+
+# ---- TOOL: write_file ----
+@agent.tool
+def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
+    """Create or overwrite a file with the given content.
+
+    Args:
+        path: The path to the file to write.
+        content: The text content to write into the file.
+    """
+    ctx.deps.emit(f"write_file(path='{path}', {len(content)} chars)")
+    try:
+        file_path = ctx.deps.cwd / path
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        return f"Successfully wrote to '{path}' ({len(content)} characters)."
+    except Exception as e:
+        return f"Error writing file: {e}"
+
+
+# ---- TOOL: edit_file ----
+@agent.tool
+def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string: str) -> str:
+    """Edit a file by replacing an exact string with a new string.
+
+    Args:
+        path: The path to the file to edit.
+        old_string: The exact text to find in the file (must be unique).
+        new_string: The text to replace it with.
+    """
+    ctx.deps.emit(f"edit_file(path='{path}')")
+    ctx.deps.emit(f"  old: '{old_string[:50]}...'")
+    ctx.deps.emit(f"  new: '{new_string[:50]}...'")
+    try:
+        file_path = ctx.deps.cwd / path
+        if not file_path.exists():
+            return f"Error: File '{path}' does not exist."
+        content = file_path.read_text(encoding="utf-8")
+        count = content.count(old_string)
+        if count == 0:
+            return f"Error: Could not find the text in '{path}'. Make sure it matches exactly."
+        if count > 1:
+            return f"Error: Found {count} matches in '{path}'. The text must be unique. Include more context."
+        new_content = content.replace(old_string, new_string, 1)
+        file_path.write_text(new_content, encoding="utf-8")
+        return f"Successfully edited '{path}' (replaced 1 occurrence)."
+    except Exception as e:
+        return f"Error editing file: {e}"
+
+
+# ---- TOOL: todo_write ----
+@agent.tool
+def todo_write(ctx: RunContext[AgentDeps], tasks: list[Task]) -> str:
+    """Write or update the task plan. Send the FULL list every time.
+
+    Args:
+        tasks: The complete list of tasks with their current status.
+    """
+    ctx.deps.task_store[:] = tasks
+    ctx.deps.emit("\U0001f4cb Plan updated:")
+    for t in tasks:
+        icon = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}[t.status]
+        ctx.deps.emit(f"  {icon} {t.description}")
+    return f"Updated task list ({len(tasks)} task(s))."
+
+
+# ---- TOOL: bash ----
+@agent.tool
+def bash(ctx: RunContext[AgentDeps], command: str) -> str:
+    """Run a shell command and return the output.
+
+    Args:
+        command: The shell command to execute.
+    """
+    ctx.deps.emit(f"bash(command='{command}')")
+    if is_dangerous(command):
+        ctx.deps.emit("\u26a0\ufe0f  DANGEROUS COMMAND DETECTED!")
+        if not ctx.deps.ask_permission(command):
+            ctx.deps.emit("\u274c Command denied by user.")
+            return "Error: Command was denied by the user for safety reasons."
+    try:
+        result = subprocess.run(
+            command, shell=True, capture_output=True, text=True,
+            timeout=30, cwd=ctx.deps.cwd,
+        )
+        output = ""
+        if result.stdout:
+            output += result.stdout
+        if result.stderr:
+            output += f"\nSTDERR:\n{result.stderr}"
+        output += f"\nExit code: {result.returncode}"
+        output = output if output.strip() else f"Command completed. Exit code: {result.returncode}"
+        return truncate_output(output)
+    except subprocess.TimeoutExpired:
+        return "Error: Command timed out after 30 seconds."
+    except Exception as e:
+        return f"Error running command: {e}"
+
+
+# ---- TOOL: skill ----
+@agent.tool
+def skill(ctx: RunContext[AgentDeps], name: str) -> str:
+    """Load a skill by name. Returns the full instructions and bundled file list.
+
+    Args:
+        name: The skill name (e.g. 'new-module', 'code-review', 'test-file').
+    """
+    ctx.deps.emit(f"skill(name='{name}')")
+    catalog = load_skills_catalog(ctx.deps.cwd)
+    found = catalog.get(name)
+    if not found:
+        available = ", ".join(catalog.keys()) if catalog else "none"
+        return f"Error: Skill '{name}' not found. Available: {available}"
+    return format_skill_payload(found, cwd=ctx.deps.cwd)
