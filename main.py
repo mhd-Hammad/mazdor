@@ -59,23 +59,52 @@ def build_model():
 # Create the model (config-driven)
 model = build_model()
 
-# Create the agent with a system prompt
+# ---- BASE SYSTEM PROMPT ----
+# The fixed core rules. Project-specific rules come from AGENTS.md (see below).
+BASE_SYSTEM_PROMPT = (
+    "You are Mazdor, a coding agent running on Windows.\n"
+    "You help users write, read, edit, and run code.\n\n"
+    "Rules:\n"
+    "- Use WINDOWS commands: dir (not ls), type (not cat), del (not rm)\n"
+    "- Keep responses short and to the point\n"
+    "- Only read files when necessary for the task\n"
+    "- When editing code, use edit_file for small changes, write_file only for new files\n"
+    "- For multi-step tasks, use todo_write first to create a plan, then work through it\n"
+    "- Update the plan with todo_write as you complete steps\n"
+    "- If a previous turn hit a token limit, the harness clears your message history.\n"
+    "  You lose all context from that session. This is automatic — not something you control.\n"
+    "  If the user seems confused, explain that the system had to reset due to a token limit.\n"
+)
+
+# Create the agent. No static system_prompt — we build it dynamically below.
 # deps_type tells Pydantic AI: "every tool gets AgentDeps via ctx.deps"
 agent = Agent(
     model,
     deps_type=AgentDeps,
-    system_prompt=(
-        "You are Mazdor, a coding agent running on Windows.\n"
-        "You help users write, read, edit, and run code.\n\n"
-        "Rules:\n"
-        "- Use WINDOWS commands: dir (not ls), type (not cat), del (not rm)\n"
-        "- Keep responses short and to the point\n"
-        "- Only read files when necessary for the task\n"
-        "- When editing code, use edit_file for small changes, write_file only for new files\n"
-        "- For multi-step tasks, use todo_write first to create a plan, then work through it\n"
-        "- Update the plan with todo_write as you complete steps\n"
-    ),
 )
+
+
+# ---- DYNAMIC INSTRUCTIONS (system prompt assembly) ----
+# @agent.instructions runs FRESH on every agent.run(). Unlike a static prompt,
+# it can read files at runtime. This is where context engineering lives:
+# we assemble the base prompt + project memory (AGENTS.md) each turn.
+@agent.instructions
+def system_prompt(ctx: RunContext[AgentDeps]) -> str:
+    prompt = BASE_SYSTEM_PROMPT
+
+    # LAYER 3 (persistent memory): load AGENTS.md if it exists.
+    # These are project rules you write by hand. Injected every turn.
+    agents_md = ctx.deps.cwd / "AGENTS.md"
+    if agents_md.exists():
+        try:
+            rules = agents_md.read_text(encoding="utf-8").strip()
+            if rules:
+                # Provenance header, like Decode does, so it is clear where this came from.
+                prompt += f"\n\n# From AGENTS.md\n{rules}"
+        except Exception:
+            pass  # never let a memory-file read break the turn
+
+    return prompt
 
 
 # ---- TOOL: read_file ----
@@ -331,6 +360,19 @@ async def main():
         except Exception as e:
             print(f"\n  ❌ Error: {e}")
             print(f"  Clearing history to recover.\n")
+
+            # Log the failed turn before wiping history
+            # This preserves what happened for debugging / future --resume
+            fail_entry = {
+                "type": "error",
+                "error": str(e),
+                "prompt": prompt,
+                "history_len": len(message_history),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            with session_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(fail_entry) + "\n")
+
             message_history = []
 
 
