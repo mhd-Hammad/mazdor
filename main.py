@@ -116,6 +116,13 @@ def system_prompt(ctx: RunContext[AgentDeps]) -> str:
         except Exception:
             pass
 
+    # TODO: SKILLS CATALOG (Lesson 4 — not implemented)
+    # Load one-line descriptions from .mazdor/skills/*/SKILL.md frontmatter.
+    # Inject as "# Available Skills" section in the prompt (~1% of window).
+    # Progressive disclosure: tier 1 = catalog (always), tier 2 = SKILL.md body
+    # (on invoke via a `skill` tool), tier 3 = bundled files (on demand via read).
+    # Add a @agent.tool `skill(name)` that loads the full SKILL.md body + file manifest.
+
     return prompt
 
 
@@ -211,6 +218,14 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
         return f"Error editing file: {e}"
 
 
+# TODO: LSP INTEGRATION (Lesson 4 — not implemented)
+# Channel 1 (active): Add an `lsp` tool with ops: definition, references, hover, diagnostics.
+#   One call returns exact file:line:column instead of speculative file reads.
+# Channel 2 (passive): Diagnostics Enricher — after every .py write/edit, auto-run
+#   ty/pyright and append errors to the tool result. Max 10 errors, silent on clean files.
+# Requires: background LSP server process (ty server), JSON-RPC client, initialize handshake.
+# Would have caught the main.py corruption instantly (return outside function).
+
 # ---- TOOL: todo_write ----
 # The agent writes its plan here. Overwrites the entire list each time.
 # This keeps the plan fresh — no drift from the LLM's actual intent.
@@ -230,6 +245,14 @@ def todo_write(ctx: RunContext[AgentDeps], tasks: list[Task]) -> str:
     return f"Updated task list ({len(tasks)} task(s))."
 
 
+
+# TODO: PATH VALIDATION / SANDBOX SEAM (Lesson 3 — not implemented)
+# Add validate_path(ctx, path) that ensures resolved path stays within ctx.deps.cwd.
+# Apply to read_file, write_file, edit_file before any file operation.
+# Also add the executor abstraction (select_executor) for future Docker/Modal backends:
+#   executor = select_executor(mode)  # "none" | "docker" | "modal"
+#   result = await executor.run(command)
+# Currently all tools run directly on host via subprocess.run.
 
 # ---- DANGEROUS COMMANDS LIST ----
 # Commands that could damage your system. Agent must ask before running these.
@@ -380,6 +403,22 @@ def microcompact(messages: list[ModelMessage], keep_recent: int) -> list[ModelMe
     # "no change" via identity (msg is before) and stay quiet.
     return new_messages if any_changed else messages
 
+
+# TODO: FULL COMPACTION (Lesson 4 — not implemented)
+# At 80% of TOKEN_WINDOW, fire an LLM-based summarization:
+#   1. LLM summarizes old messages into a 6-part template
+#      (goal, constraints, progress, key decisions, next steps, critical context)
+#   2. Build: [summary_message] + [recent_tail]
+#   3. Replace message_history with the compacted version
+# The summary becomes a synthetic user message that successive compactions merge.
+# Use a Compaction Boundary to keep tool calls paired with their results.
+# Skipped for now: on 8K window the summary + tail would nearly fill the budget.
+
+# TODO: MEMORY COMPRESSION (Lesson 4 — not implemented)
+# Periodically rewrite MEMORY.md in place, merging duplicate/contradictory entries.
+# e.g. "added hello_boy" + "reverted hello_boy" -> "briefly added hello_boy, then reverted"
+# One LLM call to compress. Fixes the stale-entry problem we observed.
+# See compress_memory_file() in Decode's src/decode/memory/extract.py.
 
 # ---- MEMORY.MD (session summaries on exit) ----
 SUMMARY_PROMPT = (
