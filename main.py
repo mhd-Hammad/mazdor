@@ -14,32 +14,46 @@ from context import estimate_tokens, microcompact
 from memory import summarize_session, append_session_summary
 from skills import load_skills_catalog, format_skill_payload
 from session import create_session, log_messages, log_error
+from tui import (
+    console, print_banner, print_session_id, print_status,
+    print_response, print_error, print_info, print_success,
+    print_skill_loaded, print_skills_list, print_compaction,
+    print_trimmed, print_memory_saving, create_prompt_session,
+)
 
 
 async def main():
-    print("\n\U0001f528 Mazdor - Coding Agent")
-    print("Type 'exit' to quit.\n")
+    print_banner()
 
     message_history = []
+    cwd = Path(".").resolve()
 
     # Create session log
     session_id, session_file = create_session(Path(".mazdor/sessions"))
-    print(f"  \U0001f4dd Session: {session_id}\n")
+    print_session_id(session_id)
+
+    # Set up prompt with skill autocomplete
+    catalog = load_skills_catalog(cwd)
+    prompt_session = create_prompt_session(list(catalog.keys()))
 
     while True:
-        prompt = input("\U0001f528 > ")
+        try:
+            prompt = await prompt_session.prompt_async("🔨 > ")
+        except (EOFError, KeyboardInterrupt):
+            # Ctrl+D or Ctrl+C = exit
+            prompt = "exit"
 
         # ---- EXIT ----
         if prompt.strip().lower() in ("exit", "quit", "q"):
             if message_history:
-                print("  \U0001f4be Saving session memory...")
+                print_memory_saving()
                 summary = await summarize_session(agent, message_history)
                 if summary:
-                    append_session_summary(Path(".").resolve(), summary)
-                    print(f"  \u2705 Saved: {summary}")
+                    append_session_summary(cwd, summary)
+                    print_success(f"Saved: {summary}")
                 else:
-                    print("  \u2796 Nothing saved.")
-            print("Bye!")
+                    print_info("Nothing saved.")
+            console.print("[bold]Bye![/bold]")
             break
 
         if not prompt.strip():
@@ -47,31 +61,25 @@ async def main():
 
         # ---- DEBUG ----
         if prompt.strip().lower() == "debug":
-            print(f"\n--- MESSAGE HISTORY ({len(message_history)} messages) ---")
+            console.print(f"\n[bold]--- MESSAGE HISTORY ({len(message_history)} messages) ---[/bold]")
             for i, msg in enumerate(message_history):
-                print(f"  [{i}] {type(msg).__name__}: {str(msg)[:150]}")
-            print("--- END ---\n")
+                console.print(f"  [{i}] {type(msg).__name__}: {str(msg)[:150]}")
+            console.print("[bold]--- END ---[/bold]\n")
             continue
 
         # ---- SLASH COMMANDS ----
         if prompt.strip().startswith("/"):
             skill_name = prompt.strip()[1:].lower()
-            catalog = load_skills_catalog(Path(".").resolve())
+            catalog = load_skills_catalog(cwd)
             if skill_name in catalog:
-                skill_body = format_skill_payload(catalog[skill_name], cwd=Path(".").resolve())
+                skill_body = format_skill_payload(catalog[skill_name], cwd=cwd)
                 prompt = f"I'm invoking the '{skill_name}' skill. Follow these instructions:\n\n{skill_body}"
-                print(f"  \U0001f4e6 Loaded skill: {skill_name}")
+                print_skill_loaded(skill_name)
             elif skill_name == "skills":
-                if catalog:
-                    print("\n  Available skills:")
-                    for name, s in catalog.items():
-                        print(f"    /{name} \u2014 {s['description']}")
-                    print()
-                else:
-                    print("\n  No skills found in .mazdor/skills/\n")
+                print_skills_list(catalog)
                 continue
             else:
-                print(f"  \u274c Unknown skill: '{skill_name}'. Type /skills to see available ones.")
+                print_error(f"Unknown skill: '{skill_name}'. Type /skills to see available ones.")
                 continue
 
         # ---- MICROCOMPACTION ----
@@ -81,26 +89,26 @@ async def main():
             message_history = microcompact(message_history, keep_recent=KEEP_RECENT)
             if message_history is not before:
                 new_est = estimate_tokens(message_history)
-                print(f"  \U0001f5dc\ufe0f  [microcompacted: {est_tokens} \u2192 {new_est} tokens (~{new_est*100//TOKEN_WINDOW}% of window)]")
+                print_compaction(est_tokens, new_est, TOKEN_WINDOW)
 
         # ---- HISTORY CAP ----
         if len(message_history) > MAX_HISTORY:
             message_history = message_history[-MAX_HISTORY:]
-            print(f"  \u2702\ufe0f  [trimmed history to {MAX_HISTORY} messages]")
+            print_trimmed(MAX_HISTORY)
 
-        print(f"  \U0001f4ca [history: {len(message_history)} messages, ~{estimate_tokens(message_history)} tokens ({estimate_tokens(message_history)*100//TOKEN_WINDOW}% of {TOKEN_WINDOW})]")
+        print_status(len(message_history), estimate_tokens(message_history), TOKEN_WINDOW)
 
         try:
-            deps = AgentDeps(cwd=Path(".").resolve())
+            deps = AgentDeps(cwd=cwd)
             result = await agent.run(prompt, message_history=message_history, deps=deps)
             message_history = result.all_messages()
 
             log_messages(session_file, result.new_messages())
-            print(f"\n{result.output}\n")
+            print_response(result.output)
 
         except Exception as e:
-            print(f"\n  \u274c Error: {e}")
-            print(f"  Clearing history to recover.\n")
+            print_error(f"Error: {e}")
+            print_info("Clearing history to recover.")
             log_error(session_file, str(e), prompt, len(message_history))
             message_history = []
 

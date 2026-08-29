@@ -6,6 +6,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 from pydantic import BaseModel
+from tui import print_tool_event
 
 
 class Task(BaseModel):
@@ -18,7 +19,7 @@ class Task(BaseModel):
 class AgentDeps:
     """Injected into every tool via ctx.deps."""
     cwd: Path
-    emit: Callable[[str], None] = lambda msg: print(f"  \U0001f527 {msg}")
+    emit: Callable[[str], None] = lambda msg: print_tool_event(msg)
     ask_permission: Callable[[str], bool] = lambda cmd: (
         input(f"  \u26a0\ufe0f  Allow '{cmd}'? [y/n]: ").strip().lower() == "y"
     )
