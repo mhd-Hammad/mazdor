@@ -7,6 +7,7 @@ import asyncio
 import subprocess
 import json
 import uuid
+import dataclasses
 from pathlib import Path
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from typing import Callable, Literal
 from dotenv import load_dotenv
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models.groq import GroqModel
+from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, RetryPromptPart
 from pydantic import BaseModel
 
 # Load API key from .env
@@ -132,7 +134,7 @@ def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
         if not file_path.is_file():
             return f"Error: '{path}' is not a file."
         content = file_path.read_text(encoding="utf-8")
-        return content
+        return truncate_output(content)  # cap oversized file reads
     except Exception as e:
         return f"Error reading file: {e}"
 
@@ -218,6 +220,7 @@ def todo_write(ctx: RunContext[AgentDeps], tasks: list[Task]) -> str:
     return f"Updated task list ({len(tasks)} task(s))."
 
 
+
 # ---- DANGEROUS COMMANDS LIST ----
 # Commands that could damage your system. Agent must ask before running these.
 DANGEROUS_PATTERNS = [
@@ -275,11 +278,97 @@ def bash(ctx: RunContext[AgentDeps], command: str) -> str:
         if result.stderr:
             output += f"\nSTDERR:\n{result.stderr}"
         output += f"\nExit code: {result.returncode}"
-        return output if output.strip() else f"Command completed. Exit code: {result.returncode}"
+        output = output if output.strip() else f"Command completed. Exit code: {result.returncode}"
+        return truncate_output(output)  # cap oversized outputs to prevent token-limit crashes
     except subprocess.TimeoutExpired:
         return "Error: Command timed out after 30 seconds."
     except Exception as e:
         return f"Error running command: {e}"
+
+
+# ---- TOKEN BUDGET ----
+# The effective context window. Read from .env so it adapts when you swap models.
+# Set TOKEN_WINDOW in .env to override (e.g. TOKEN_WINDOW=32000 for a bigger model).
+# Default: 8000 (conservative, safe for Groq free tier rate limits).
+TOKEN_WINDOW = int(os.getenv("TOKEN_WINDOW", "8000"))
+COMPACT_THRESHOLD = 0.40        # fire microcompaction at 40% of window (aggressive for small windows)
+MAX_TOOL_OUTPUT_CHARS = int(os.getenv("MAX_TOOL_OUTPUT_CHARS", "4000"))  # truncate single outputs
+
+
+def estimate_tokens(messages) -> int:
+    """Rough token count: sum all text content in the history, divide by 4."""
+    total_chars = 0
+    for msg in messages:
+        for part in msg.parts:
+            content = getattr(part, "content", None)
+            if isinstance(content, str):
+                total_chars += len(content)
+            # Also count tool args
+            args = getattr(part, "args", None)
+            if isinstance(args, str):
+                total_chars += len(args)
+    return total_chars // 4
+
+
+def truncate_output(text: str) -> str:
+    """Truncate a tool output if it exceeds the budget, keeping head + tail."""
+    if len(text) <= MAX_TOOL_OUTPUT_CHARS:
+        return text
+    half = MAX_TOOL_OUTPUT_CHARS // 2
+    return text[:half] + "\n\n[...truncated...]\n\n" + text[-half:]
+
+
+# ---- MICROCOMPACTION ----
+# The lightest touch of compaction (no LLM call), straight from Lesson 4.
+# Tool outputs are the bulkiest, most disposable part of the history: the agent
+# already read them and acted on them, so the conclusion lives on in later
+# messages. We replace OLD tool outputs (outside the recent tail) with a tiny
+# placeholder. The tool CALL stays, so the agent can re-run the tool if needed.
+# This only touches the in-memory list we send to Groq — the JSONL log keeps
+# the full, real content.
+
+MICRO_PLACEHOLDER = "[tool output elided by microcompaction]"
+
+
+def microcompact(messages: list[ModelMessage], keep_recent: int) -> list[ModelMessage]:
+    """Elide tool outputs in all but the last `keep_recent` messages.
+
+    Args:
+        messages: the full message history.
+        keep_recent: how many of the most recent messages to leave untouched (the tail).
+    """
+    if len(messages) <= keep_recent:
+        return messages  # nothing old enough to compact
+
+    boundary = len(messages) - keep_recent  # index where the recent tail starts
+    new_messages: list[ModelMessage] = []
+    any_changed = False  # track whether we elided anything at all
+
+    for index, message in enumerate(messages):
+        # Keep the recent tail and anything that is not a ModelRequest untouched.
+        if index >= boundary or not isinstance(message, ModelRequest):
+            new_messages.append(message)
+            continue
+
+        # For older ModelRequests, swap tool-output parts for the placeholder.
+        new_parts = list(message.parts)
+        changed = False
+        for pos, part in enumerate(message.parts):
+            if isinstance(part, (ToolReturnPart, RetryPromptPart)):
+                # Only elide if it is not already the placeholder (idempotent).
+                if getattr(part, "content", None) != MICRO_PLACEHOLDER:
+                    new_parts[pos] = dataclasses.replace(part, content=MICRO_PLACEHOLDER)
+                    changed = True
+
+        if changed:
+            new_messages.append(dataclasses.replace(message, parts=new_parts))
+            any_changed = True
+        else:
+            new_messages.append(message)
+
+    # If nothing was elided, return the ORIGINAL list so callers can detect
+    # "no change" via identity (msg is before) and stay quiet.
+    return new_messages if any_changed else messages
 
 
 async def main():
@@ -310,7 +399,10 @@ async def main():
     # Skipping for now to avoid token overflow on small context models.
 
     # Max messages to keep in context (prevents token overflow)
-    MAX_HISTORY = 12
+    MAX_HISTORY = 8
+    # Microcompaction: how many recent messages to leave fully intact (the tail).
+    # Older tool outputs get elided to a placeholder before the count-based chop.
+    KEEP_RECENT = 6
 
     while True:
         prompt = input("🔨 > ")
@@ -330,12 +422,22 @@ async def main():
             print("--- END ---\n")
             continue
 
-        # Trim history if too long (simple compaction: keep recent)
+        # Microcompaction (Lesson 4): fires at 60% of the token window.
+        # Elides OLD tool outputs to a placeholder — no LLM call.
+        est_tokens = estimate_tokens(message_history)
+        if est_tokens >= TOKEN_WINDOW * COMPACT_THRESHOLD:
+            before = message_history
+            message_history = microcompact(message_history, keep_recent=KEEP_RECENT)
+            if message_history is not before:
+                new_est = estimate_tokens(message_history)
+                print(f"  🗜️  [microcompacted: {est_tokens} → {new_est} tokens (~{new_est*100//TOKEN_WINDOW}% of window)]")
+
+        # Backstop: hard-cap the number of messages (crude count-based trim).
         if len(message_history) > MAX_HISTORY:
             message_history = message_history[-MAX_HISTORY:]
             print(f"  ✂️  [trimmed history to {MAX_HISTORY} messages]")
 
-        print(f"  📊 [history: {len(message_history)} messages]")
+        print(f"  📊 [history: {len(message_history)} messages, ~{estimate_tokens(message_history)} tokens ({estimate_tokens(message_history)*100//TOKEN_WINDOW}% of {TOKEN_WINDOW})]")
 
         try:
             # Create deps with current working directory
