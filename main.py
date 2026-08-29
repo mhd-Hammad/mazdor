@@ -1,9 +1,13 @@
 """
 Mazdor — entry point. A coding agent built with Pydantic AI.
+Uses agent.iter() for step-by-step control with a steering queue.
 """
 
 import asyncio
+import sys
+import threading
 from pathlib import Path
+
 
 from config import TOKEN_WINDOW, COMPACT_THRESHOLD, MAX_HISTORY, KEEP_RECENT
 from deps import AgentDeps
@@ -18,8 +22,69 @@ from tui import (
     print_response, print_error, print_info, print_success,
     print_skill_loaded, print_skills_list, print_compaction,
     print_trimmed, print_memory_saving, create_prompt_session,
-    print_themes_list, create_spinner, stream_token, stream_end,
+    print_themes_list, create_spinner,
+    print_steering_enqueued,
 )
+
+
+# ---- STEERING QUEUE ----
+# A thread reads stdin while the agent works. Messages go into an asyncio queue.
+# Between agent steps, the main loop checks the queue and enqueues into the run.
+
+_steering_queue: asyncio.Queue | None = None
+_steering_active = False
+
+
+def _stdin_reader():
+    """Background thread: reads lines from stdin while agent is working."""
+    while _steering_active:
+        try:
+            line = sys.stdin.readline()
+            if line and line.strip() and _steering_queue:
+                asyncio.get_event_loop().call_soon_threadsafe(
+                    _steering_queue.put_nowait, line.strip()
+                )
+        except Exception:
+            break
+
+
+async def run_agent_turn(prompt: str, message_history: list, deps: AgentDeps):
+    """Run one agent turn using agent.iter() with steering queue support."""
+    global _steering_queue, _steering_active
+
+    spinner = create_spinner()
+    spinner.start()
+    first_output = True
+
+    # Set up steering
+    _steering_queue = asyncio.Queue()
+    _steering_active = True
+    reader_thread = threading.Thread(target=_stdin_reader, daemon=True)
+    reader_thread.start()
+
+    try:
+        async with agent.iter(prompt, message_history=message_history, deps=deps) as run:
+            async for node in run:
+                if first_output:
+                    spinner.stop()
+                    first_output = False
+
+                # Between steps: check if user typed a steering message
+                while not _steering_queue.empty():
+                    try:
+                        steer_msg = _steering_queue.get_nowait()
+                        run.enqueue(steer_msg, priority="asap")
+                        print_steering_enqueued(steer_msg)
+                    except asyncio.QueueEmpty:
+                        break
+
+    finally:
+        _steering_active = False
+        _steering_queue = None
+        if first_output:
+            spinner.stop()
+
+    return run
 
 
 async def main():
@@ -100,46 +165,12 @@ async def main():
 
         try:
             deps = AgentDeps(cwd=cwd)
+            run = await run_agent_turn(prompt, message_history, deps)
 
-            # ---- STREAMING RESPONSE ----
-            # Use run_stream for token-by-token output.
-            # Falls back to run() if streaming not supported.
-            try:
-                collected_text = ""
-                spinner = create_spinner()
-                spinner.start()
-                first_token = True
-
-                async with agent.run_stream(prompt, message_history=message_history, deps=deps) as stream:
-                    async for text in stream.stream_text(delta=True):
-                        if first_token:
-                            spinner.stop()
-                            console.print()
-                            first_token = False
-                        stream_token(text)
-                        collected_text += text
-
-                if first_token:
-                    # No text was streamed (tool-only response)
-                    spinner.stop()
-
-                stream_end()
-
-                result = stream.result
-                message_history = result.all_messages()
-                log_messages(session_file, result.new_messages())
-
-                # If no text was streamed, the response came through tool calls
-                # Print the final output if we didn't stream it
-                if not collected_text and result.output:
-                    print_response(result.output)
-
-            except AttributeError:
-                # Fallback: run_stream not available in this pydantic-ai version
-                result = await agent.run(prompt, message_history=message_history, deps=deps)
-                message_history = result.all_messages()
-                log_messages(session_file, result.new_messages())
-                print_response(result.output)
+            result = run.result
+            message_history = result.all_messages()
+            log_messages(session_file, result.new_messages())
+            print_response(result.output)
 
         except Exception as e:
             print_error(f"Error: {e}")

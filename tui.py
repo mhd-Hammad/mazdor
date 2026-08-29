@@ -225,3 +225,25 @@ def create_prompt_session(skill_names: list[str]) -> PromptSession:
         history=InMemoryHistory(),
         completer=completer,
     )
+
+def print_steering_enqueued(text: str):
+    """Notify the user their steering message was queued."""
+    console.print(f"  [status]⤷ queued: {text[:60]}{'...' if len(text) > 60 else ''}[/status]")
+
+
+async def background_input(prompt_session: PromptSession, on_input):
+    """Listen for user input in the background. Calls on_input(text) when user types.
+
+    This runs concurrently with the agent. When the user types while the agent
+    is working, on_input is called with the text, which enqueues it as a
+    steering message.
+    """
+    while True:
+        try:
+            text = await prompt_session.prompt_async("  ⤷ ")
+            if text and text.strip():
+                on_input(text.strip())
+        except (EOFError, KeyboardInterrupt):
+            break
+        except Exception:
+            break
