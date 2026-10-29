@@ -4,6 +4,7 @@ Features: themes, progress bar, spinner, syntax highlighting, streaming.
 """
 
 import os
+import asyncio
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
@@ -194,6 +195,11 @@ def print_compaction(before: int, after: int, token_window: int):
     console.print(f"  [info]⟳ microcompacted: {before} → {after} tokens (~{pct}%)[/info]")
 
 
+def print_full_compaction(before: int, after: int, token_window: int):
+    pct = after * 100 // token_window if token_window > 0 else 0
+    console.print(f"  [status]⟳ full compaction: summarized history {before} → {after} tokens (~{pct}%)[/status]")
+
+
 def print_trimmed(max_history: int):
     console.print(f"  [info]✂ trimmed to {max_history} messages[/info]")
 
@@ -231,19 +237,45 @@ def print_steering_enqueued(text: str):
     console.print(f"  [status]⤷ queued: {text[:60]}{'...' if len(text) > 60 else ''}[/status]")
 
 
-async def background_input(prompt_session: PromptSession, on_input):
-    """Listen for user input in the background. Calls on_input(text) when user types.
+# Only one coroutine may own stdin at a time. The background input listener
+# releases it while a permission prompt is being shown, so the two prompts
+# never fight over the terminal (the bug that produced the garbled
+# "denied.y'? [y/n]: bash(del" line).
+_input_lock = asyncio.Lock()
 
-    This runs concurrently with the agent. When the user types while the agent
-    is working, on_input is called with the text, which enqueues it as a
-    steering message.
+
+async def background_input(prompt_session: PromptSession, on_input, stop_event: asyncio.Event):
+    """Listen for user input in the background. Calls on_input(text) when the
+    user types a steering message while the agent is working.
+
+    Runs concurrently with the agent turn. Yields stdin ownership via
+    _input_lock so a permission prompt can take over cleanly. Exits when
+    stop_event is set (the agent turn finished) or the task is cancelled.
     """
-    while True:
+    while not stop_event.is_set():
         try:
-            text = await prompt_session.prompt_async("  ⤷ ")
+            async with _input_lock:
+                text = await prompt_session.prompt_async("  ⤷ ")
             if text and text.strip():
                 on_input(text.strip())
         except (EOFError, KeyboardInterrupt):
             break
+        except asyncio.CancelledError:
+            break
         except Exception:
             break
+
+
+async def ask_permission_async(prompt_session: PromptSession, command: str) -> bool:
+    """Ask the user to allow a dangerous command, via prompt_toolkit.
+
+    Uses the shared _input_lock so it does not collide with the background
+    input listener under patch_stdout. Returns True only on an explicit yes.
+    """
+    console.print(f"  [error]⚠️  Dangerous command:[/error] {command}")
+    async with _input_lock:
+        try:
+            answer = await prompt_session.prompt_async("  Allow? [y/N] ")
+        except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
+            return False
+    return answer.strip().lower() in ("y", "yes")

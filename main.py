@@ -9,21 +9,24 @@ from pathlib import Path
 
 from prompt_toolkit.patch_stdout import patch_stdout
 
-from config import TOKEN_WINDOW, COMPACT_THRESHOLD, MAX_HISTORY, KEEP_RECENT
+from config import (
+    TOKEN_WINDOW, COMPACT_THRESHOLD, FULL_COMPACT_THRESHOLD,
+    MAX_HISTORY, KEEP_RECENT,
+)
 from deps import AgentDeps
 from agent_setup import agent
 import tools  # noqa: F401
-from context import estimate_tokens, microcompact
-from memory import summarize_session, append_session_summary
+from context import estimate_tokens, microcompact, full_compact
+from memory import summarize_session, append_session_summary, compress_memory_file
 from skills import load_skills_catalog, format_skill_payload
 from session import create_session, log_messages, log_error
 from tui import (
     console, print_banner, print_session_id, print_status,
     print_response, print_error, print_info, print_success,
     print_skill_loaded, print_skills_list, print_compaction,
-    print_trimmed, print_memory_saving, create_prompt_session,
-    print_themes_list, create_spinner,
-    print_steering_enqueued,
+    print_full_compaction, print_trimmed, print_memory_saving,
+    create_prompt_session, print_themes_list, create_spinner,
+    print_steering_enqueued, background_input, ask_permission_async,
 )
 
 
@@ -40,24 +43,12 @@ async def main():
     catalog = load_skills_catalog(cwd)
     prompt_session = create_prompt_session(list(catalog.keys()))
 
-    # Track whether the agent is currently running
-    agent_busy = False
-    # The active agent.iter() run — steering messages enqueue here
-    active_run = None
-
     with patch_stdout(raw=True):
         while True:
             try:
                 prompt = await prompt_session.prompt_async("\U0001f528 > ")
             except (EOFError, KeyboardInterrupt):
                 prompt = "exit"
-
-            # ---- STEERING: if agent is busy, enqueue the message ----
-            if agent_busy and active_run is not None:
-                if prompt.strip():
-                    active_run.enqueue(prompt.strip(), priority="asap")
-                    print_steering_enqueued(prompt.strip())
-                continue
 
             # ---- EXIT ----
             if prompt.strip().lower() in ("exit", "quit", "q"):
@@ -69,6 +60,9 @@ async def main():
                         print_success(f"Saved: {summary}")
                     else:
                         print_info("Nothing saved.")
+                    # Compress MEMORY.md so duplicates/superseded notes don't pile up.
+                    if await compress_memory_file(agent, cwd):
+                        print_info("Compressed MEMORY.md (merged/dropped stale notes).")
                 console.print("[bold]Bye![/bold]")
                 break
 
@@ -101,8 +95,21 @@ async def main():
                     print_error(f"Unknown command: '/{cmd}'. Type /skills or /theme.")
                     continue
 
-            # ---- MICROCOMPACTION ----
+            # ---- COMPACTION (check FULL first, then micro) ----
             est_tokens = estimate_tokens(message_history)
+
+            # FULL compaction: LLM-summarize old messages into one recap.
+            if est_tokens >= TOKEN_WINDOW * FULL_COMPACT_THRESHOLD:
+                new_history, did = await full_compact(
+                    agent, message_history, keep_recent=KEEP_RECENT
+                )
+                if did:
+                    message_history = new_history
+                    new_est = estimate_tokens(message_history)
+                    print_full_compaction(est_tokens, new_est, TOKEN_WINDOW)
+                    est_tokens = new_est
+
+            # MICROcompaction: elide old tool outputs (no LLM call).
             if est_tokens >= TOKEN_WINDOW * COMPACT_THRESHOLD:
                 before = message_history
                 message_history = microcompact(message_history, keep_recent=KEEP_RECENT)
@@ -118,16 +125,21 @@ async def main():
             print_status(len(message_history), estimate_tokens(message_history), TOKEN_WINDOW)
 
             try:
-                deps = AgentDeps(cwd=cwd)
-                agent_busy = True
+                # Permission prompts go through prompt_toolkit (no raw input()),
+                # sharing the stdin lock with the background listener.
+                deps = AgentDeps(
+                    cwd=cwd,
+                    ask_permission=lambda cmd: ask_permission_async(prompt_session, cmd),
+                )
 
-                # Run agent with agent.iter() — steering can happen via the prompt above
-                async with agent.iter(prompt, message_history=message_history, deps=deps) as run:
-                    active_run = run
-                    async for node in run:
-                        pass  # each step processes; steering checked on next prompt_async
+                # Run the agent turn and a live input listener concurrently.
+                # While the agent works, anything the user types is enqueued
+                # into the running turn as a steering message — the terminal
+                # stays responsive because input has its own task.
+                result = await _run_turn_with_steering(
+                    prompt, message_history, deps, prompt_session,
+                )
 
-                result = run.result
                 message_history = result.all_messages()
                 log_messages(session_file, result.new_messages())
                 print_response(result.output)
@@ -138,9 +150,38 @@ async def main():
                 log_error(session_file, str(e), prompt, len(message_history))
                 message_history = []
 
-            finally:
-                agent_busy = False
-                active_run = None
+
+async def _run_turn_with_steering(prompt, message_history, deps, prompt_session):
+    """Run one agent turn while a background input listener stays live.
+
+    The agent iteration runs as one task; background_input runs as another.
+    When the user types during the turn, it is enqueued into the active run
+    via run.enqueue(...). The listener is stopped and cancelled once the turn
+    completes.
+    """
+    async with agent.iter(prompt, message_history=message_history, deps=deps) as run:
+
+        def on_steer(text: str):
+            run.enqueue(text, priority="asap")
+            print_steering_enqueued(text)
+
+        stop_event = asyncio.Event()
+        listener = asyncio.create_task(
+            background_input(prompt_session, on_steer, stop_event)
+        )
+
+        try:
+            async for _node in run:
+                pass  # steering is injected concurrently by the listener
+        finally:
+            stop_event.set()
+            listener.cancel()
+            try:
+                await listener
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    return run.result
 
 
 if __name__ == "__main__":
