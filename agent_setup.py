@@ -3,13 +3,14 @@ Mazdor agent — creates the Pydantic AI agent and wires the dynamic system prom
 """
 
 from pydantic_ai import Agent, RunContext
-from config import build_model, BASE_SYSTEM_PROMPT
+from config import build_model, model_settings, BASE_SYSTEM_PROMPT
 from deps import AgentDeps
 from skills import load_skills_catalog
 
 # Create the agent. No static system_prompt — built dynamically below.
+# model_settings caps max_tokens to stay under Groq's free-tier OTPM limit.
 model = build_model()
-agent = Agent(model, deps_type=AgentDeps)
+agent = Agent(model, deps_type=AgentDeps, model_settings=model_settings())
 
 
 @agent.instructions

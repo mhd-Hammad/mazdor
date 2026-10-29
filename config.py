@@ -4,32 +4,75 @@ Change the model, token budget, or behavior by editing .env. No code changes nee
 """
 
 import os
+
 from dotenv import load_dotenv
-from pydantic_ai.models.groq import GroqModel
+from pydantic_ai.settings import ModelSettings
 
 load_dotenv()
 
 # ---- LLM ----
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen/qwen3.6-27b")
+# Provider-agnostic: set LLM_PROVIDER + LLM_MODEL in .env and Mazdor builds the
+# matching model. Groq users set groq + a Qwen model; Bedrock users set bedrock
+# + a Claude model id. Adding a new provider = one more branch in build_model().
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq").lower()
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen/qwen3.8-27b")
+
+# Cap output tokens per request. On Groq's free tier this dodges the ~1000 OTPM
+# limit (Groq reserves max_tokens up front and counts the reservation). On
+# Bedrock the limits are far higher, so this is just a sane ceiling there.
+MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", "800"))
+
+# ---- AWS / BEDROCK (only used when LLM_PROVIDER=bedrock) ----
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID")
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
 
 
 def build_model():
-    """Build the LLM model from .env config."""
+    """Build the LLM model from .env config, dispatching on LLM_PROVIDER."""
     if LLM_PROVIDER == "groq":
+        from pydantic_ai.models.groq import GroqModel
         return GroqModel(LLM_MODEL)
-    else:
-        raise ValueError(f"Unsupported LLM_PROVIDER: {LLM_PROVIDER}. Supported: groq")
+
+    if LLM_PROVIDER == "bedrock":
+        from pydantic_ai.models.bedrock import BedrockConverseModel
+        from pydantic_ai.providers.bedrock import BedrockProvider
+        # If the keys are set as OS environment variables (the secure way),
+        # boto3 finds them automatically — we only pass the region. If someone
+        # DID put keys in .env, pass them explicitly instead. Either way, the
+        # secret never has to live in a project file.
+        if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
+            provider = BedrockProvider(
+                region_name=AWS_REGION,
+                aws_access_key_id=AWS_ACCESS_KEY_ID,
+                aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
+            )
+        else:
+            # keys come from the OS environment / boto3 default credential chain
+            provider = BedrockProvider(region_name=AWS_REGION)
+        return BedrockConverseModel(LLM_MODEL, provider=provider)
+
+    raise ValueError(
+        f"Unsupported LLM_PROVIDER: {LLM_PROVIDER}. Supported: groq, bedrock"
+    )
+
+
+def model_settings() -> ModelSettings:
+    """Model settings applied to every run. Caps output tokens."""
+    return ModelSettings(max_tokens=MAX_OUTPUT_TOKENS)
 
 
 # ---- TOKEN BUDGET ----
 TOKEN_WINDOW = int(os.getenv("TOKEN_WINDOW", "8000"))
-COMPACT_THRESHOLD = 0.40
+COMPACT_THRESHOLD = 0.40        # microcompaction fires here (elide old tool outputs, no LLM)
+FULL_COMPACT_THRESHOLD = 0.70   # full compaction fires here (LLM summary of old messages)
 MAX_TOOL_OUTPUT_CHARS = int(os.getenv("MAX_TOOL_OUTPUT_CHARS", "4000"))
 
 # ---- HISTORY ----
-MAX_HISTORY = 8
-KEEP_RECENT = 6
+# With full compaction handling overflow, these are a loose last-resort backstop,
+# not the primary mechanism. Raised from the old Groq-8K values (8 / 6).
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "60"))
+KEEP_RECENT = int(os.getenv("KEEP_RECENT", "20"))
 
 # ---- SKILLS ----
 SKILLS_DIR = ".mazdor/skills"
