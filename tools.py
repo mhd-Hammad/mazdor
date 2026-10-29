@@ -37,9 +37,10 @@ def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
         path: The path to the file to read.
     """
     ctx.deps.emit(f"read_file(path='{path}')")
-    file_path = validate_path(ctx.deps.cwd, path)
-    if file_path is None:
-        return f"Error: '{path}' is outside the project folder and cannot be accessed."
+    # Reads are allowed ANYWHERE (low risk — can't damage anything). Only
+    # write/edit are confined to the project. We still resolve the path so
+    # relative paths work from the project root.
+    file_path = (ctx.deps.cwd / path).resolve()
     try:
         if not file_path.exists():
             return f"Error: File '{path}' does not exist."
