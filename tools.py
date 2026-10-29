@@ -14,6 +14,20 @@ from lsp import enrich_python_edit
 from executors import get_executor
 
 
+def validate_path(cwd: Path, path: str) -> Path | None:
+    """Resolve `path` against the project root and confirm it stays INSIDE it.
+
+    Resolving first expands '..' and absolute paths to their real location, so
+    escape attempts like '../../etc/passwd' or 'C:/Windows/...' are caught.
+    Returns the safe resolved Path, or None if it escapes the project folder.
+    """
+    root = cwd.resolve()
+    target = (cwd / path).resolve()
+    if target == root or root in target.parents:
+        return target
+    return None  # outside the project — reject
+
+
 # ---- TOOL: read_file ----
 @agent.tool
 def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
@@ -23,8 +37,10 @@ def read_file(ctx: RunContext[AgentDeps], path: str) -> str:
         path: The path to the file to read.
     """
     ctx.deps.emit(f"read_file(path='{path}')")
+    file_path = validate_path(ctx.deps.cwd, path)
+    if file_path is None:
+        return f"Error: '{path}' is outside the project folder and cannot be accessed."
     try:
-        file_path = ctx.deps.cwd / path
         if not file_path.exists():
             return f"Error: File '{path}' does not exist."
         if not file_path.is_file():
@@ -45,8 +61,10 @@ def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
         content: The text content to write into the file.
     """
     ctx.deps.emit(f"write_file(path='{path}', {len(content)} chars)")
+    file_path = validate_path(ctx.deps.cwd, path)
+    if file_path is None:
+        return f"Error: '{path}' is outside the project folder and cannot be written."
     try:
-        file_path = ctx.deps.cwd / path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
         result = f"Successfully wrote to '{path}' ({len(content)} characters)."
@@ -68,8 +86,10 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
     ctx.deps.emit(f"edit_file(path='{path}')")
     ctx.deps.emit(f"  old: '{old_string[:50]}...'")
     ctx.deps.emit(f"  new: '{new_string[:50]}...'")
+    file_path = validate_path(ctx.deps.cwd, path)
+    if file_path is None:
+        return f"Error: '{path}' is outside the project folder and cannot be edited."
     try:
-        file_path = ctx.deps.cwd / path
         if not file_path.exists():
             return f"Error: File '{path}' does not exist."
         content = file_path.read_text(encoding="utf-8")
