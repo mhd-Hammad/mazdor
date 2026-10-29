@@ -10,6 +10,7 @@ from deps import AgentDeps, Task
 from config import is_dangerous
 from context import truncate_output
 from skills import load_skills_catalog, format_skill_payload
+from lsp import enrich_python_edit
 
 
 # ---- TOOL: read_file ----
@@ -47,7 +48,8 @@ def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
         file_path = ctx.deps.cwd / path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
-        return f"Successfully wrote to '{path}' ({len(content)} characters)."
+        result = f"Successfully wrote to '{path}' ({len(content)} characters)."
+        return enrich_python_edit(file_path, result)  # append syntax errors if any
     except Exception as e:
         return f"Error writing file: {e}"
 
@@ -77,7 +79,8 @@ def edit_file(ctx: RunContext[AgentDeps], path: str, old_string: str, new_string
             return f"Error: Found {count} matches in '{path}'. The text must be unique. Include more context."
         new_content = content.replace(old_string, new_string, 1)
         file_path.write_text(new_content, encoding="utf-8")
-        return f"Successfully edited '{path}' (replaced 1 occurrence)."
+        result = f"Successfully edited '{path}' (replaced 1 occurrence)."
+        return enrich_python_edit(file_path, result)  # append syntax errors if any
     except Exception as e:
         return f"Error editing file: {e}"
 
@@ -100,7 +103,7 @@ def todo_write(ctx: RunContext[AgentDeps], tasks: list[Task]) -> str:
 
 # ---- TOOL: bash ----
 @agent.tool
-def bash(ctx: RunContext[AgentDeps], command: str) -> str:
+async def bash(ctx: RunContext[AgentDeps], command: str) -> str:
     """Run a shell command and return the output.
 
     Args:
@@ -109,7 +112,7 @@ def bash(ctx: RunContext[AgentDeps], command: str) -> str:
     ctx.deps.emit(f"bash(command='{command}')")
     if is_dangerous(command):
         ctx.deps.emit("\u26a0\ufe0f  DANGEROUS COMMAND DETECTED!")
-        if not ctx.deps.ask_permission(command):
+        if not await ctx.deps.ask_permission(command):
             ctx.deps.emit("\u274c Command denied by user.")
             return "Error: Command was denied by the user for safety reasons."
     try:
