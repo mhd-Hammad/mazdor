@@ -11,6 +11,7 @@ from config import is_dangerous
 from context import truncate_output
 from skills import load_skills_catalog, format_skill_payload
 from lsp import enrich_python_edit
+from executors import get_executor
 
 
 # ---- TOOL: read_file ----
@@ -116,17 +117,16 @@ async def bash(ctx: RunContext[AgentDeps], command: str) -> str:
             ctx.deps.emit("\u274c Command denied by user.")
             return "Error: Command was denied by the user for safety reasons."
     try:
-        result = subprocess.run(
-            command, shell=True, capture_output=True, text=True,
-            timeout=30, cwd=ctx.deps.cwd,
-        )
+        # The seam: run through the active executor (local or docker sandbox).
+        # The tool does not know or care where the command actually executes.
+        result = get_executor().run(command, cwd=ctx.deps.cwd, timeout_s=30)
         output = ""
         if result.stdout:
             output += result.stdout
         if result.stderr:
             output += f"\nSTDERR:\n{result.stderr}"
-        output += f"\nExit code: {result.returncode}"
-        output = output if output.strip() else f"Command completed. Exit code: {result.returncode}"
+        output += f"\nExit code: {result.exit_code}"
+        output = output if output.strip() else f"Command completed. Exit code: {result.exit_code}"
         return truncate_output(output)
     except subprocess.TimeoutExpired:
         return "Error: Command timed out after 30 seconds."

@@ -11,12 +11,13 @@ from prompt_toolkit.patch_stdout import patch_stdout
 
 from config import (
     TOKEN_WINDOW, COMPACT_THRESHOLD, FULL_COMPACT_THRESHOLD,
-    MAX_HISTORY, KEEP_RECENT,
+    MAX_HISTORY, KEEP_RECENT, SANDBOX_MODE,
 )
 from deps import AgentDeps
 from agent_setup import agent
 import tools  # noqa: F401
 from context import estimate_tokens, microcompact, full_compact
+from executors import init_executor, shutdown_executor
 from memory import summarize_session, append_session_summary, compress_memory_file
 from skills import load_skills_catalog, format_skill_payload
 from session import create_session, log_messages, log_error
@@ -39,6 +40,16 @@ async def main():
 
     session_id, session_file = create_session(Path(".mazdor/sessions"))
     print_session_id(session_id)
+
+    # Pick where the bash tool runs (local or docker sandbox). Falls back to
+    # local if docker isn't available, so a sandbox misconfig never blocks startup.
+    try:
+        init_executor(SANDBOX_MODE, workspace=cwd)
+        if SANDBOX_MODE == "docker":
+            print_info("🐳 Sandbox ON: bash runs inside a Docker container.")
+    except Exception as e:
+        print_error(f"Sandbox init failed ({e}); falling back to local execution.")
+        init_executor("none", workspace=cwd)
 
     catalog = load_skills_catalog(cwd)
     prompt_session = create_prompt_session(list(catalog.keys()))
@@ -63,6 +74,7 @@ async def main():
                     # Compress MEMORY.md so duplicates/superseded notes don't pile up.
                     if await compress_memory_file(agent, cwd):
                         print_info("Compressed MEMORY.md (merged/dropped stale notes).")
+                shutdown_executor()  # stop the sandbox container if one is running
                 console.print("[bold]Bye![/bold]")
                 break
 
