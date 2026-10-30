@@ -29,6 +29,9 @@ def _cost(in_tok: int, out_tok: int) -> float:
 
 
 async def main() -> None:
+    from observability import init_observability
+    init_observability()  # trace eval runs to Opik if OPIK_ENABLED
+
     # Sandbox once around the whole run (bash tasks run isolated).
     try:
         init_executor(SANDBOX_MODE, workspace=Path("."))

@@ -40,6 +40,9 @@ HEADLESS_MAX_REQUESTS = int(os.getenv("HEADLESS_MAX_REQUESTS", "25"))
 HEADLESS_TIMEOUT_S = int(os.getenv("HEADLESS_TIMEOUT_S", "120"))
 # Hard ceiling on total tokens across a whole eval run (runaway-cost guard).
 EVAL_MAX_TOKENS = int(os.getenv("EVAL_MAX_TOKENS", "200000"))
+
+# ---- OBSERVABILITY (Opik) ----
+OPIK_ENABLED = os.getenv("OPIK_ENABLED", "false").lower() in ("true", "1", "yes")
 # Approx Claude Sonnet pricing per 1M tokens, for cost estimates in the scorecard.
 PRICE_IN_PER_1M = float(os.getenv("PRICE_IN_PER_1M", "3.0"))
 PRICE_OUT_PER_1M = float(os.getenv("PRICE_OUT_PER_1M", "15.0"))

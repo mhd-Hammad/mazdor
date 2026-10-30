@@ -33,6 +33,8 @@ from tui import (
 
 async def main():
     print_banner()
+    from observability import init_observability
+    init_observability()  # turns on Opik tracing if OPIK_ENABLED (else no-op)
     console.print("  [info]Type while agent works + Enter to steer mid-turn[/info]\n")
 
     message_history = []
