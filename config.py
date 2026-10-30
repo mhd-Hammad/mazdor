@@ -38,6 +38,11 @@ SANDBOX_MODE = os.getenv("SANDBOX_MODE", "none").lower()
 # doom-loop brake (max LLM calls per task); timeout kills a hung task.
 HEADLESS_MAX_REQUESTS = int(os.getenv("HEADLESS_MAX_REQUESTS", "25"))
 HEADLESS_TIMEOUT_S = int(os.getenv("HEADLESS_TIMEOUT_S", "120"))
+# Hard ceiling on total tokens across a whole eval run (runaway-cost guard).
+EVAL_MAX_TOKENS = int(os.getenv("EVAL_MAX_TOKENS", "200000"))
+# Approx Claude Sonnet pricing per 1M tokens, for cost estimates in the scorecard.
+PRICE_IN_PER_1M = float(os.getenv("PRICE_IN_PER_1M", "3.0"))
+PRICE_OUT_PER_1M = float(os.getenv("PRICE_OUT_PER_1M", "15.0"))
 
 
 def build_model():
