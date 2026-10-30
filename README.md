@@ -259,5 +259,3 @@ To stop treating coding agents as magic. By rebuilding the ideas — the loop, s
 context engineering, subagents, evals, observability — I now understand *why* each piece
 exists and what breaks without it. The biggest takeaway: a capable agent is mostly good
 *engineering around* the model (context, tools, safety, feedback loops), not the model itself.
-
-Built with the [Building a Coding Agent From Scratch](https://www.decodingai.com) course.
