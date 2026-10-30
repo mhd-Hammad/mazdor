@@ -201,3 +201,22 @@ def web_fetch(ctx: RunContext[AgentDeps], url: str) -> str:
     """
     ctx.deps.emit(f"web_fetch(url='{url}')")
     return truncate_output(fetch_url(url))
+
+
+# ---- TOOL: agent (parallel fan-out to read-only explore subagents) ----
+@agent.tool
+async def spawn_agents(ctx: RunContext[AgentDeps], prompts: list[str]) -> str:
+    """Explore MULTIPLE independent questions in parallel via read-only subagents.
+
+    Use for broad, multi-angle investigation ("how does X work end to end",
+    "explore these 3 areas") where each angle is independent. Pass one prompt per
+    angle (2-6 prompts). Each spawns a read-only child that reads files / searches
+    the web and returns a compressed report. You then synthesize the reports.
+    Do NOT use for a single simple lookup — just read/search directly for that.
+
+    Args:
+        prompts: A list of independent investigation prompts, one per subagent.
+    """
+    ctx.deps.emit(f"spawn_agents({len(prompts)} subagents)")
+    from subagents import fan_out
+    return await fan_out(prompts, cwd=ctx.deps.cwd)
