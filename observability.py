@@ -31,44 +31,50 @@ def init_observability() -> bool:
     if os.getenv("OPIK_ENABLED", "false").lower() not in ("true", "1", "yes"):
         return False
     if not os.getenv("OPIK_API_KEY"):
-        print("  ⚠️  OPIK_ENABLED but no OPIK_API_KEY — observability off.")
+        print("  [!] OPIK_ENABLED but no OPIK_API_KEY - observability off.")
         return False
+
+    # Opik reads its config from OS env vars. load_dotenv() populates os.environ
+    # from .env, but make sure the names Opik expects are present so its own
+    # internal client (inside OpikSpanProcessor) sees the key + workspace.
+    if os.getenv("OPIK_WORKSPACE"):
+        os.environ["OPIK_WORKSPACE"] = os.getenv("OPIK_WORKSPACE")
+    os.environ["OPIK_API_KEY"] = os.getenv("OPIK_API_KEY")
 
     try:
-        from opik.integrations.otel import OpikSpanProcessor
-        from opentelemetry import trace
-        from opentelemetry.sdk.trace import TracerProvider
-        from pydantic_ai import Agent
-        from pydantic_ai.agent import InstrumentationSettings
+        import opik
 
-        # Do NOT call opik.configure() — it prompts interactively. Opik reads
-        # OPIK_API_KEY / OPIK_WORKSPACE straight from the environment, which are
-        # already set, so we skip the prompt entirely.
         project = os.getenv("OPIK_PROJECT", "mazdor")
 
-        # Build an OTel tracer provider that exports spans to Opik.
-        provider = TracerProvider()
-        try:
-            sp = OpikSpanProcessor(project_name=project)
-        except TypeError:
-            sp = OpikSpanProcessor()  # older signature without kwargs
-        provider.add_span_processor(sp)
-        trace.set_tracer_provider(provider)
-
-        # Turn ON instrumentation WITH FULL DETAIL: include_content captures the
-        # actual prompts/responses, include_model_request_parameters captures the
-        # model name + call params. Without these you get bare traces but no
-        # LLM request/response or token spans. Route spans to our Opik provider.
-        settings = InstrumentationSettings(
-            tracer_provider=provider,
-            include_content=True,
-            include_model_request_parameters=True,
+        # Configure Opik EXPLICITLY and non-interactively (passing values means
+        # no prompt). The NATIVE client delivers reliably; the OTel span-processor
+        # bridge was silently dropping spans in these versions, so we use native
+        # tracking (the @opik.track decorator on run_headless) instead.
+        opik.configure(
+            api_key=os.getenv("OPIK_API_KEY"),
+            workspace=os.getenv("OPIK_WORKSPACE"),
+            url="https://www.comet.com/opik/api",
+            force=True,
+            use_local=False,
         )
-        Agent.instrument_all(settings)
 
         _initialized = True
-        print("  📊 Observability ON: traces -> Opik.")
+        print("  [*] Observability ON: traces -> Opik.")
         return True
     except Exception as e:
-        print(f"  ⚠️  Opik init failed ({str(e)[:100]}); observability off.")
+        print(f"  [!] Opik init failed ({str(e)[:120]}); observability off.")
         return False
+
+
+def maybe_track(func):
+    """Decorator: wrap `func` with Opik's @track IF observability is enabled,
+    otherwise return it unchanged. Lets headless/eval code be decorated
+    unconditionally without importing opik when tracing is off."""
+    import os as _os
+    if _os.getenv("OPIK_ENABLED", "false").lower() not in ("true", "1", "yes"):
+        return func
+    try:
+        import opik
+        return opik.track(project_name=_os.getenv("OPIK_PROJECT", "mazdor"))(func)
+    except Exception:
+        return func

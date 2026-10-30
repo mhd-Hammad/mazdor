@@ -23,6 +23,7 @@ from deps import AgentDeps
 from agent_setup import agent
 import tools  # noqa: F401  (registers the tools on the agent)
 from executors import init_executor, shutdown_executor
+from observability import maybe_track
 
 
 @dataclass
@@ -42,6 +43,7 @@ def _silent_emit(msg: str) -> None:
     return None
 
 
+@maybe_track
 async def run_headless(
     task: str,
     *,
