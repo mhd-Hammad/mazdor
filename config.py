@@ -33,6 +33,12 @@ AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
 # the host. Only the bash tool is sandboxed; the harness stays local.
 SANDBOX_MODE = os.getenv("SANDBOX_MODE", "none").lower()
 
+# ---- HEADLESS / EVALS ----
+# Controls for unattended runs (no human watching). max_requests is the
+# doom-loop brake (max LLM calls per task); timeout kills a hung task.
+HEADLESS_MAX_REQUESTS = int(os.getenv("HEADLESS_MAX_REQUESTS", "25"))
+HEADLESS_TIMEOUT_S = int(os.getenv("HEADLESS_TIMEOUT_S", "120"))
+
 
 def build_model():
     """Build the LLM model from .env config, dispatching on LLM_PROVIDER."""
