@@ -22,7 +22,7 @@ from headless import run_headless
 from executors import init_executor, shutdown_executor
 from config import SANDBOX_MODE
 from evals.benchmark import BENCHMARK
-
+from evals.regression import load_regression_cases
 
 from observability import maybe_track
 
@@ -79,22 +79,34 @@ async def main() -> None:
     total_in = total_out = 0
     aborted = False
 
-    print(f"Running {len(BENCHMARK)} tasks...\n")
+    # Benchmark (capability) + regression (bugs that must stay fixed) suites.
+    regression_cases = load_regression_cases()
+    suites = [("benchmark", BENCHMARK), ("regression", regression_cases)]
+    total_tasks = len(BENCHMARK) + len(regression_cases)
+
+    print(f"Running {len(BENCHMARK)} benchmark + {len(regression_cases)} regression tasks...\n")
     try:
-        for task in BENCHMARK:
-            m = await _run_eval_task(task)
-            total_in += m["in"]
-            total_out += m["out"]
-            results.append(m)
+        for suite_name, tasks in suites:
+            if not tasks:
+                continue
+            print(f"  -- {suite_name} --")
+            for task in tasks:
+                m = await _run_eval_task(task)
+                m["suite"] = suite_name
+                total_in += m["in"]
+                total_out += m["out"]
+                results.append(m)
 
-            mark = "PASS" if m["passed"] else "FAIL"
-            extra = "" if m["ok"] else f"  ({m['error']})"
-            print(f"  [{mark}] {m['name']}  "
-                  f"({m['requests']} calls, {m['in']}+{m['out']} tok){extra}")
+                mark = "PASS" if m["passed"] else "FAIL"
+                extra = "" if m["ok"] else f"  ({m['error']})"
+                print(f"  [{mark}] {m['name']}  "
+                      f"({m['requests']} calls, {m['in']}+{m['out']} tok){extra}")
 
-            if total_in + total_out > EVAL_MAX_TOKENS:
-                print("\n  [!] Token budget exceeded - aborting remaining tasks.")
-                aborted = True
+                if total_in + total_out > EVAL_MAX_TOKENS:
+                    print("\n  [!] Token budget exceeded - aborting remaining tasks.")
+                    aborted = True
+                    break
+            if aborted:
                 break
     finally:
         shutdown_executor()
@@ -102,14 +114,19 @@ async def main() -> None:
     # ---- scorecard ----
     passed_n = sum(1 for m in results if m["passed"])
     run_n = len(results)
+    reg = [m for m in results if m["suite"] == "regression"]
+    reg_passed = sum(1 for m in reg if m["passed"])
     cost = _cost(total_in, total_out)
     print("\n" + "=" * 48)
     print("  SCORECARD")
     print("=" * 48)
-    print(f"  Passed:     {passed_n}/{run_n}"
-          + (f" (of {len(BENCHMARK)}, aborted early)" if aborted else ""))
-    print(f"  Tokens:     {total_in} in / {total_out} out / {total_in + total_out} total")
-    print(f"  Est. cost:  ${cost:.4f}")
+    print(f"  Passed:      {passed_n}/{run_n}"
+          + ("  (aborted early)" if aborted else ""))
+    if reg:
+        flag = "" if reg_passed == len(reg) else "  <-- REGRESSION FAILURE!"
+        print(f"  Regression:  {reg_passed}/{len(reg)}{flag}")
+    print(f"  Tokens:      {total_in} in / {total_out} out / {total_in + total_out} total")
+    print(f"  Est. cost:   ${cost:.4f}")
     print("=" * 48)
 
 

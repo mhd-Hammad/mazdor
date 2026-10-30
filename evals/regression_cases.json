@@ -1,0 +1,9 @@
+[
+  {
+    "name": "regression_greet_py_create_greet_py_with_a_functio",
+    "prompt": "Create greet.py with a function greet() that returns the string hi",
+    "note": "Captured from a failure; must keep passing.",
+    "check_file": "greet.py",
+    "check_contains": "greet"
+  }
+]
