@@ -24,8 +24,45 @@ from config import SANDBOX_MODE
 from evals.benchmark import BENCHMARK
 
 
+from observability import maybe_track
+
+
 def _cost(in_tok: int, out_tok: int) -> float:
     return in_tok / 1_000_000 * PRICE_IN_PER_1M + out_tok / 1_000_000 * PRICE_OUT_PER_1M
+
+
+def _log_score(name: str, passed: bool) -> None:
+    """Attach a pass/fail feedback score to the current Opik trace, so the
+    dashboard's Quality panel shows benchmark success over time. No-op if
+    observability is off or anything fails."""
+    try:
+        from opik import opik_context
+        opik_context.update_current_trace(
+            feedback_scores=[{"name": "passed", "value": 1.0 if passed else 0.0}]
+        )
+    except Exception:
+        pass
+
+
+@maybe_track
+async def _run_eval_task(task) -> dict:
+    """Run one benchmark task in a fresh scratch dir, check it, and log the
+    pass/fail score to this trace. Returns the metrics for the scorecard."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        r = await run_headless(task.prompt, cwd=ws)
+        passed = False
+        if r.ok:
+            try:
+                passed = bool(task.check(ws))
+            except Exception:
+                passed = False
+    _log_score(task.name, passed)
+    return {
+        "name": task.name, "passed": passed,
+        "in": r.input_tokens, "out": r.output_tokens,
+        "requests": r.requests, "ok": r.ok, "error": r.error,
+    }
 
 
 async def main() -> None:
@@ -45,35 +82,25 @@ async def main() -> None:
     print(f"Running {len(BENCHMARK)} tasks...\n")
     try:
         for task in BENCHMARK:
-            # Fresh scratch dir per task — clean start, never touches your project.
-            with tempfile.TemporaryDirectory() as tmp:
-                ws = Path(tmp)
-                r = await run_headless(task.prompt, cwd=ws)
-                passed = False
-                if r.ok:
-                    try:
-                        passed = bool(task.check(ws))
-                    except Exception:
-                        passed = False
+            m = await _run_eval_task(task)
+            total_in += m["in"]
+            total_out += m["out"]
+            results.append(m)
 
-                total_in += r.input_tokens
-                total_out += r.output_tokens
-                results.append((task.name, passed, r))
+            mark = "PASS" if m["passed"] else "FAIL"
+            extra = "" if m["ok"] else f"  ({m['error']})"
+            print(f"  [{mark}] {m['name']}  "
+                  f"({m['requests']} calls, {m['in']}+{m['out']} tok){extra}")
 
-                mark = "PASS" if passed else "FAIL"
-                extra = "" if r.ok else f"  ({r.error})"
-                print(f"  [{mark}] {task.name}  "
-                      f"({r.requests} calls, {r.input_tokens}+{r.output_tokens} tok){extra}")
-
-                if total_in + total_out > EVAL_MAX_TOKENS:
-                    print("\n  ⚠️  Token budget exceeded — aborting remaining tasks.")
-                    aborted = True
-                    break
+            if total_in + total_out > EVAL_MAX_TOKENS:
+                print("\n  [!] Token budget exceeded - aborting remaining tasks.")
+                aborted = True
+                break
     finally:
         shutdown_executor()
 
     # ---- scorecard ----
-    passed_n = sum(1 for _, p, _ in results if p)
+    passed_n = sum(1 for m in results if m["passed"])
     run_n = len(results)
     cost = _cost(total_in, total_out)
     print("\n" + "=" * 48)
