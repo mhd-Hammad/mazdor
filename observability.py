@@ -39,6 +39,7 @@ def init_observability() -> bool:
         from opentelemetry import trace
         from opentelemetry.sdk.trace import TracerProvider
         from pydantic_ai import Agent
+        from pydantic_ai.agent import InstrumentationSettings
 
         # Do NOT call opik.configure() — it prompts interactively. Opik reads
         # OPIK_API_KEY / OPIK_WORKSPACE straight from the environment, which are
@@ -54,8 +55,16 @@ def init_observability() -> bool:
         provider.add_span_processor(sp)
         trace.set_tracer_provider(provider)
 
-        # Turn ON Pydantic AI instrumentation -> emits spans into the provider.
-        Agent.instrument_all()
+        # Turn ON instrumentation WITH FULL DETAIL: include_content captures the
+        # actual prompts/responses, include_model_request_parameters captures the
+        # model name + call params. Without these you get bare traces but no
+        # LLM request/response or token spans. Route spans to our Opik provider.
+        settings = InstrumentationSettings(
+            tracer_provider=provider,
+            include_content=True,
+            include_model_request_parameters=True,
+        )
+        Agent.instrument_all(settings)
 
         _initialized = True
         print("  📊 Observability ON: traces -> Opik.")
