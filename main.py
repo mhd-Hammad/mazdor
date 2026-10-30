@@ -7,6 +7,11 @@ Steering works via the same prompt: type while agent is busy, Enter enqueues it.
 import asyncio
 from pathlib import Path
 
+# Silence noisy third-party library logging BEFORE importing anything that
+# uses it, so the terminal shows only Mazdor's own styled output.
+from observability import quiet_libraries
+quiet_libraries()
+
 from prompt_toolkit.patch_stdout import patch_stdout
 
 from config import (

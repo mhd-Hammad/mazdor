@@ -17,6 +17,9 @@ from pathlib import Path
 # Allow running as `python -m evals.run_evals` from the mazdor folder.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from observability import quiet_libraries
+quiet_libraries()  # keep the scorecard output clean of library chatter
+
 from config import EVAL_MAX_TOKENS, PRICE_IN_PER_1M, PRICE_OUT_PER_1M
 from headless import run_headless
 from executors import init_executor, shutdown_executor

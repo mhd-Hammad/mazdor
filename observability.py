@@ -11,9 +11,29 @@ anything goes wrong, Mazdor keeps running with observability simply off.
 """
 
 import os
+import logging
+import warnings
 from dotenv import load_dotenv
 
 load_dotenv()  # ensure .env (OPIK_ENABLED, OPIK_PROJECT) is loaded independently
+
+
+def quiet_libraries() -> None:
+    """Keep the terminal clean: silence noisy third-party chatter so only
+    Mazdor's own styled output shows. Opik, httpx, botocore, etc. otherwise
+    print INFO/deprecation notices straight to the console."""
+    warnings.filterwarnings("ignore")  # hide deprecation/user warnings
+    for name in (
+        "opik", "opik.api_objects", "opik.configurator",
+        "httpx", "httpcore", "botocore", "boto3", "urllib3",
+        "openai", "litellm", "LiteLLM", "pydantic_ai", "opentelemetry",
+    ):
+        logging.getLogger(name).setLevel(logging.ERROR)
+    # Opik also respects this env flag to reduce its own banner logging.
+    os.environ.setdefault("OPIK_LOG_LEVEL", "ERROR")
+
+
+quiet_libraries()
 
 _initialized = False
 
