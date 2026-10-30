@@ -53,7 +53,7 @@ def init_observability() -> bool:
         opik.configure(
             api_key=os.getenv("OPIK_API_KEY"),
             workspace=os.getenv("OPIK_WORKSPACE"),
-            url="https://www.comet.com/opik/api",
+            url_override="https://www.comet.com/opik/api",
             force=True,
             use_local=False,
         )
