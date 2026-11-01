@@ -2,15 +2,35 @@
 Mazdor agent — creates the Pydantic AI agent and wires the dynamic system prompt.
 """
 
+from pathlib import Path
+
 from pydantic_ai import Agent, RunContext
-from config import build_model, model_settings, BASE_SYSTEM_PROMPT
+from config import build_model, model_settings, BASE_SYSTEM_PROMPT, MCP_ENABLED
 from deps import AgentDeps
 from skills import load_skills_catalog
 
+
+def _mcp_toolsets() -> list:
+    """Load MCP server toolsets if MCP_ENABLED, else none. Never raises."""
+    if not MCP_ENABLED:
+        return []
+    try:
+        from mcp_client import load_mcp_toolsets
+        return load_mcp_toolsets(Path(".").resolve())
+    except Exception as e:
+        print(f"  [!] MCP load failed ({str(e)[:80]}); continuing without it.")
+        return []
+
+
 # Create the agent. No static system_prompt — built dynamically below.
-# model_settings caps max_tokens to stay under Groq's free-tier OTPM limit.
+# MCP server toolsets (if any) pool their tools in alongside Mazdor's own.
 model = build_model()
-agent = Agent(model, deps_type=AgentDeps, model_settings=model_settings())
+agent = Agent(
+    model,
+    deps_type=AgentDeps,
+    model_settings=model_settings(),
+    toolsets=_mcp_toolsets(),
+)
 
 
 @agent.instructions

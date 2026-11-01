@@ -37,6 +37,9 @@ from tui import (
 
 
 async def main():
+    import contextlib
+    _mcp_stack = contextlib.AsyncExitStack()  # holds MCP connections; closed at exit
+
     print_banner()
     from observability import init_observability
     init_observability()  # turns on Opik tracing if OPIK_ENABLED (else no-op)
@@ -61,6 +64,20 @@ async def main():
     catalog = load_skills_catalog(cwd)
     prompt_session = create_prompt_session(list(catalog.keys()))
 
+    # Open MCP server connections (if MCP_ENABLED). Entering the agent's async
+    # context starts every attached MCP toolset (launches stdio subprocesses,
+    # does handshakes, discovers tools). The stack is closed in main()'s finally
+    # so connections shut down cleanly. No-op if disabled / no servers.
+    from config import MCP_ENABLED
+    if MCP_ENABLED:
+        try:
+            await _mcp_stack.enter_async_context(agent)
+            n = len(getattr(agent, "toolsets", []) or [])
+            if n:
+                print_info(f"🔌 MCP ON: connected to {n} server(s).")
+        except Exception as e:
+            print_error(f"MCP connect failed ({str(e)[:80]}); continuing without it.")
+
     with patch_stdout(raw=True):
         while True:
             try:
@@ -82,6 +99,7 @@ async def main():
                     if await compress_memory_file(agent, cwd):
                         print_info("Compressed MEMORY.md (merged/dropped stale notes).")
                 shutdown_executor()  # stop the sandbox container if one is running
+                await _mcp_stack.aclose()  # shut down MCP server connections
                 console.print("[bold]Bye![/bold]")
                 break
 

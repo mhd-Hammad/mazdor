@@ -43,6 +43,11 @@ EVAL_MAX_TOKENS = int(os.getenv("EVAL_MAX_TOKENS", "200000"))
 
 # ---- OBSERVABILITY (Opik) ----
 OPIK_ENABLED = os.getenv("OPIK_ENABLED", "false").lower() in ("true", "1", "yes")
+
+# ---- MCP (Model Context Protocol) ----
+# When on, Mazdor connects to the servers in .mcp.json and pools their tools
+# into the agent. Off by default so the base agent never depends on it.
+MCP_ENABLED = os.getenv("MCP_ENABLED", "false").lower() in ("true", "1", "yes")
 # Approx Claude Sonnet pricing per 1M tokens, for cost estimates in the scorecard.
 PRICE_IN_PER_1M = float(os.getenv("PRICE_IN_PER_1M", "3.0"))
 PRICE_OUT_PER_1M = float(os.getenv("PRICE_OUT_PER_1M", "15.0"))

@@ -81,8 +81,48 @@ web.py           web_search (DuckDuckGo) + web_fetch
 subagents.py     parallel fan-out to read-only explore children
 headless.py      run one task unattended (no TUI) — foundation for evals
 observability.py Opik tracing + library-noise suppression
+mcp_client.py    MCP client: connect to external MCP servers, pool their tools
 evals/           benchmark, regression suite, and the eval runner
+.mcp.json        which MCP servers to connect to (stdio/http)
 ```
+
+---
+
+## MCP support (connecting to external tools)
+
+Mazdor is an **MCP host**: it can connect to external **MCP (Model Context
+Protocol) servers** and pool their tools into the agent alongside its own. MCP is
+"USB for agents" — any MCP-compatible server plugs into any MCP-compatible agent
+through one standard protocol.
+
+- **What's built:** the **client** layer (`mcp_client.py`). It reads `.mcp.json`,
+  builds one client (`MCPToolset`) per server, discovers each server's tools, and
+  hands them to the agent. Lifecycle (connect on start, close on exit) is managed
+  in `main.py`. Gated by `MCP_ENABLED`; off = the base agent is unaffected.
+- **What's NOT built:** MCP servers. We *connect to* existing ones, we don't write
+  them. (One tiny exception avoided on purpose — no test server either; tested
+  against a real published server.)
+- **Transports:** `stdio` (launch a server as a subprocess — the common case) and
+  `http` (connect to a remote server) are both supported from config. The client is
+  launcher-agnostic: `command` can be `uvx`, `npx`, `python`, `docker`, anything.
+- **Roles (the mental model):** *host* = Mazdor (the app); *client* = one connection
+  per server (built here); *server* = the external tool provider (not built). One
+  client per server; a server bundles many tools.
+
+Config lives in `.mcp.json` (standard `mcpServers` shape, same as Claude Desktop /
+Cursor / Kiro):
+
+```json
+{
+  "mcpServers": {
+    "knowledge-base": { "command": "uvx", "args": ["sqlite-kb-mcp"] }
+  }
+}
+```
+
+**Tested end-to-end** against a published knowledge-base MCP server
+([`sqlite-kb-mcp`](https://pypi.org/project/sqlite-kb-mcp/)): Mazdor connected,
+discovered its tools, added a document, and searched for it — all through MCP.
 
 ---
 
@@ -216,6 +256,9 @@ MAX_OUTPUT_TOKENS=800
 
 # Sandbox: "none" (host) or "docker" (isolated container)
 SANDBOX_MODE=docker
+
+# MCP — connect to the servers listed in .mcp.json (optional)
+MCP_ENABLED=true
 
 # Observability (optional)
 OPIK_ENABLED=true
