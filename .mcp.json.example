@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy this to .mcp.json and list the MCP servers YOU want. The client is generic — it connects to whatever you put here. stdio servers use command+args; remote servers use url. .mcp.json is gitignored (it's personal config and may hold secrets).",
+
+  "mcpServers": {
+    "knowledge-base": {
+      "command": "uvx",
+      "args": ["sqlite-kb-mcp"]
+    },
+
+    "_example_filesystem_stdio": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+
+    "_example_remote_http": {
+      "url": "https://your-server.example.com/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}

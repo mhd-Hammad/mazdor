@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 .mazdor/sessions/
 .mazdor/MEMORY.md
+.mcp.json

@@ -83,7 +83,7 @@ headless.py      run one task unattended (no TUI) — foundation for evals
 observability.py Opik tracing + library-noise suppression
 mcp_client.py    MCP client: connect to external MCP servers, pool their tools
 evals/           benchmark, regression suite, and the eval runner
-.mcp.json        which MCP servers to connect to (stdio/http)
+.mcp.json.example  template for your MCP servers (copy to .mcp.json, gitignored)
 ```
 
 ---
@@ -110,12 +110,16 @@ through one standard protocol.
   client per server; a server bundles many tools.
 
 Config lives in `.mcp.json` (standard `mcpServers` shape, same as Claude Desktop /
-Cursor / Kiro):
+Cursor / Kiro). It's **personal config and gitignored** (it names *your* servers and
+may hold secrets) — copy `.mcp.json.example` to `.mcp.json` and list whatever servers
+you want. The client is generic: it connects to whatever you put there.
 
 ```json
 {
   "mcpServers": {
-    "knowledge-base": { "command": "uvx", "args": ["sqlite-kb-mcp"] }
+    "knowledge-base": { "command": "uvx", "args": ["sqlite-kb-mcp"] },
+    "filesystem":     { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+    "remote-server":  { "url": "https://your-server/mcp", "headers": { "Authorization": "Bearer <token>" } }
   }
 }
 ```
