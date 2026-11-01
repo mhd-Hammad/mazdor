@@ -1,35 +1,14 @@
-"""
-Mazdor MCP client layer (host-side).
-
-Mazdor is the HOST. This module is the CLIENT layer: it reads .mcp.json, and for
-each server entry builds ONE MCPToolset (= one client / one connection to one
-server). Each toolset, once connected, auto-discovers that server's tools and
-exposes them to the Pydantic AI agent alongside Mazdor's own tools.
-
-We do NOT build MCP servers — we connect to existing ones (e.g. `uvx
-mcp-server-fetch`). Two transports are supported from config:
-  - stdio  : entry has "command" + "args"  -> launch the server as a subprocess
-  - http   : entry has "url"               -> connect to a remote server
-
-Gated by MCP_ENABLED. Fails gracefully: no config / bad entry -> that server is
-skipped and Mazdor runs normally.
-"""
+"""MCP client: connect to the servers in .mcp.json and expose their tools."""
 
 import json
 from pathlib import Path
 
-MCP_CONFIG_FILE = "mcp"  # resolved as .mcp.json in the project root
-
 
 def load_mcp_toolsets(cwd: Path) -> list:
-    """Read .mcp.json and return one MCPToolset per configured server.
+    """Build one MCPToolset per server in .mcp.json (stdio or http).
 
-    stdio entry:  {"command": "uvx", "args": [...], "env": {...}}
-    http entry:   {"url": "https://.../mcp", "headers": {...}}
-
-    Returns [] if MCP is unavailable, the config is missing, or nothing valid
-    is configured — so the caller can always safely attach the (possibly empty)
-    list to the agent.
+    Returns [] if MCP is unavailable or nothing valid is configured, so the
+    caller can always attach the result to the agent safely.
     """
     config_path = cwd / ".mcp.json"
     if not config_path.exists():
@@ -38,7 +17,7 @@ def load_mcp_toolsets(cwd: Path) -> list:
     try:
         from pydantic_ai.mcp import MCPToolset, StdioTransport, StreamableHttpTransport
     except Exception:
-        return []  # MCP support not installed — skip silently
+        return []
 
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
@@ -46,28 +25,26 @@ def load_mcp_toolsets(cwd: Path) -> list:
         print(f"  [!] Could not parse .mcp.json ({str(e)[:80]}); MCP off.")
         return []
 
-    servers = data.get("mcpServers", {})
     toolsets = []
-    for name, cfg in servers.items():
+    for name, cfg in data.get("mcpServers", {}).items():
         try:
-            if "command" in cfg:
+            if "command" in cfg:  # stdio: launch the server as a subprocess
                 transport = StdioTransport(
                     command=cfg["command"],
                     args=cfg.get("args", []),
                     env=cfg.get("env") or None,
                     cwd=cfg.get("cwd") or None,
                 )
-            elif "url" in cfg:
+            elif "url" in cfg:  # http: connect to a remote server
                 transport = StreamableHttpTransport(
                     url=cfg["url"],
                     headers=cfg.get("headers") or None,
                 )
             else:
-                print(f"  [!] MCP server '{name}' has neither command nor url; skipped.")
+                print(f"  [!] MCP server '{name}' has no command or url; skipped.")
                 continue
-
             toolsets.append(MCPToolset(client=transport, id=name))
         except Exception as e:
-            print(f"  [!] MCP server '{name}' failed to configure ({str(e)[:80]}); skipped.")
+            print(f"  [!] MCP server '{name}' failed ({str(e)[:80]}); skipped.")
 
     return toolsets
