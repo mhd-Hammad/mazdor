@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review a Python file for bugs, style issues, and improvements
+description: Review a Python file for bugs, style, and security issues. Use when asked to review or audit code.
 ---
 
 # Code Review

@@ -1,6 +1,6 @@
 ---
 name: test-file
-description: Generate unit tests for an existing Python file
+description: Generate unittest tests for an existing Python file. Use when asked to add or write tests for a file.
 ---
 
 # Test File Generator

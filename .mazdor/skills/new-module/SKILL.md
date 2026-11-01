@@ -1,6 +1,6 @@
 ---
 name: new-module
-description: Scaffold a Python module with docstrings and a matching test file
+description: Scaffold a Python module with docstrings, type hints, and a matching test file. Use when creating a new module from scratch.
 ---
 
 # New Module
