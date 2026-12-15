@@ -2,18 +2,14 @@
 
 A coding agent built from scratch in Python, as a learning project.
 
-Mazdor is a terminal coding agent — you give it a task, it plans, reads/writes/edits
-files, runs shell commands, searches the web, and reports back. It was built lesson by
-lesson following the open-source course *Building a Coding Agent From Scratch* (Decoding
-AI), as a way to actually understand how tools like Claude Code work under the hood by
-rebuilding the ideas myself rather than just using them.
+Mazdor is a terminal coding agent: you give it a task, and it plans, edits files, runs
+commands, searches the web, and reports back. I built it lesson by lesson following the
+open-source course *Building a Coding Agent From Scratch* (Decoding AI), to understand
+how tools like Claude Code work by rebuilding the ideas myself.
 
-**Built deliberately low-level.** The whole point was to learn how an agent works from
-the ground up — the loop, context management, sandboxing, subagents, evals — by writing
-them myself with plain Python (`asyncio`, `subprocess`) instead of leaning on a
-high-level multi-agent framework. Pydantic AI is used only as a thin, model-agnostic
-layer over the LLM; everything around it (the harness) is hand-built so the mechanics are
-visible, not hidden behind abstractions.
+**Built deliberately low-level.** The loop, context management, sandboxing, subagents and
+evals are plain Python (`asyncio`, `subprocess`). Pydantic AI is only a thin,
+model-agnostic layer over the LLM.
 
 This README is honest about what's real, what was skipped, the choices made at each
 stage, and the alternatives that existed.
@@ -33,12 +29,31 @@ grunt work.
 
 ---
 
+## Architecture
+
+How the parts fit together, and the technique applied in each one:
+
+![Mazdor architecture](docs/architecture.svg)
+
+What happens, file by file, when you give it a task:
+
+![Mazdor flow through the files](docs/flow.svg)
+
+Two things worth knowing from the diagrams:
+
+- **Context window:** handled by summarization (drop old tool output at 40%, LLM
+  summary of old history at 70%). Quantization is not applied: the models are hosted
+  through an API, so there are no weights to shrink.
+- **Opik tracing** covers headless runs and eval tasks, not normal chat turns.
+
+---
+
 ## Quick start
 
 ```bash
 # 1. create + activate a virtualenv, then install deps (pydantic-ai, rich,
 #    prompt_toolkit, boto3, ddgs, beautifulsoup4, opik)
-# 2. set your model credentials (see Configuration below)
+# 2. set LLM_PROVIDER, LLM_MODEL and your API key in .env
 python main.py
 ```
 
@@ -88,68 +103,40 @@ evals/           benchmark, regression suite, and the eval runner
 
 ---
 
-## MCP support (connecting to external tools)
+## MCP support
 
-Mazdor is an **MCP host**: it can connect to external **MCP (Model Context
-Protocol) servers** and pool their tools into the agent alongside its own. MCP is
-"USB for agents" — any MCP-compatible server plugs into any MCP-compatible agent
-through one standard protocol.
+Mazdor is an **MCP host**: it connects to external MCP servers and pools their tools into
+the agent alongside its own. I built the **client** side only (`mcp_client.py`): it reads
+`.mcp.json`, creates one client per server (stdio or http), and hands the discovered tools
+to the agent. Turn it on with `MCP_ENABLED=true`.
 
-- **What's built:** the **client** layer (`mcp_client.py`). It reads `.mcp.json`,
-  builds one client (`MCPToolset`) per server, discovers each server's tools, and
-  hands them to the agent. Lifecycle (connect on start, close on exit) is managed
-  in `main.py`. Gated by `MCP_ENABLED`; off = the base agent is unaffected.
-- **What's NOT built:** MCP servers. We *connect to* existing ones, we don't write
-  them. (One tiny exception avoided on purpose — no test server either; tested
-  against a real published server.)
-- **Transports:** `stdio` (launch a server as a subprocess — the common case) and
-  `http` (connect to a remote server) are both supported from config. The client is
-  launcher-agnostic: `command` can be `uvx`, `npx`, `python`, `docker`, anything.
-- **Roles (the mental model):** *host* = Mazdor (the app); *client* = one connection
-  per server (built here); *server* = the external tool provider (not built). One
-  client per server; a server bundles many tools.
-
-Config lives in `.mcp.json` (standard `mcpServers` shape, same as Claude Desktop /
-Cursor / Kiro). It's **personal config and gitignored** (it names *your* servers and
-may hold secrets) — copy `.mcp.json.example` to `.mcp.json` and list whatever servers
-you want. The client is generic: it connects to whatever you put there.
+`.mcp.json` is personal config and gitignored. Copy `.mcp.json.example` and list your servers:
 
 ```json
-{
-  "mcpServers": {
-    "knowledge-base": { "command": "uvx", "args": ["sqlite-kb-mcp"] },
-    "filesystem":     { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
-    "remote-server":  { "url": "https://your-server/mcp", "headers": { "Authorization": "Bearer <token>" } }
-  }
-}
+{ "mcpServers": { "knowledge-base": { "command": "uvx", "args": ["sqlite-kb-mcp"] } } }
 ```
 
-**Tested end-to-end** against a published knowledge-base MCP server
-([`sqlite-kb-mcp`](https://pypi.org/project/sqlite-kb-mcp/)): Mazdor connected,
-discovered its tools, added a document, and searched for it — all through MCP.
+Tested end-to-end against the published [`sqlite-kb-mcp`](https://pypi.org/project/sqlite-kb-mcp/)
+server: Mazdor connected, discovered its tools, added a document, and searched for it.
 
 ---
 
 ## The tools (and what's sandboxed)
 
-Mazdor's agent has 9 tools. Only `bash` is isolated in Docker; file tools run on the real
-filesystem but are path-confined to the project. Read-only tools need no isolation.
+Mazdor has 9 tools. Only `bash` runs in Docker; file tools are confined to the project;
+read-only tools are left open.
 
-| Tool | What it does | Runs in Docker sandbox? |
-|---|---|---|
-| `bash` | run a shell command | **Yes** — isolated in a container (destructive commands hit the container, not your machine). Also gated by a dangerous-command blocklist + permission prompt. |
-| `write_file` | create/overwrite a file | No — real filesystem, but **confined to the project** by `validate_path` |
-| `edit_file` | exact-string replace in a file | No — real filesystem, **project-confined** |
-| `read_file` | read a file | No — reads allowed **anywhere** (low risk) |
-| `web_search` | DuckDuckGo search | No — read-only, no sandbox needed |
-| `web_fetch` | fetch a web page's text | No — read-only |
-| `todo_write` | update the task plan | No — in-memory, no filesystem touch |
-| `skill` | load a skill workflow | No — reads a local SKILL.md |
-| `spawn_agents` | parallel fan-out to read-only explore subagents | No — children are read-only (can't write/bash) |
+| Tool | Guard |
+|---|---|
+| `bash` | Docker container + dangerous-command blocklist + y/N prompt |
+| `write_file`, `edit_file` | confined to the project folder (`validate_path`) |
+| `read_file` | reads allowed anywhere (low risk) |
+| `web_search`, `web_fetch` | read-only, no sandbox |
+| `todo_write`, `skill` | in-process, no filesystem writes |
+| `spawn_agents` | children get read-only tools only |
 
-**The rule:** sandbox what's dangerous (`bash`), confine what writes (file tools),
-leave read-only tools open. The isolation is a swappable "seam" (`executors.py`) — the
-`bash` tool calls `get_executor().run(...)` and never knows whether that's local or Docker.
+The sandbox is a swappable seam (`executors.py`): `bash` calls `get_executor().run(...)`
+and never knows whether that's local or Docker.
 
 ---
 
@@ -244,50 +231,7 @@ Each stage lists **what I built**, the **choice I made**, and the **options I ha
 
 ---
 
-## Configuration
-
-All settings live in `.env` (gitignored — no secrets are committed).
-
-```ini
-# Model — provider-agnostic. Set the provider + model name; build_model()
-# dispatches on LLM_PROVIDER. Adding a new provider = one more branch there.
-LLM_PROVIDER=groq
-LLM_MODEL=qwen/qwen3-32b
-
-# Token budget / compaction
-TOKEN_WINDOW=8000
-MAX_OUTPUT_TOKENS=800
-
-# Sandbox: "none" (host) or "docker" (isolated container)
-SANDBOX_MODE=docker
-
-# MCP — connect to the servers listed in .mcp.json (optional)
-MCP_ENABLED=true
-
-# Observability (optional)
-OPIK_ENABLED=true
-OPIK_PROJECT=mazdor
-
-# Theme: dark | light | hacker
-MAZDOR_THEME=hacker
-```
-
-**Credentials** (the model provider's API key, and the Opik key) are read from OS
-environment variables or `.env`. They are never committed — `.env` is gitignored.
-
----
-
-## Running the pieces
-
-```bash
-python main.py                        # interactive TUI
-python -m evals.run_evals             # run the benchmark + regression suite
-python -m evals.capture_failure "<prompt>" <expected_file> [substring]   # add a regression test
-```
-
----
-
-## Honest limitations
+## Limitations
 
 - **It's a learning project**, not hardened software. Expect rough edges.
 - **LSP is syntax-only** (`py_compile`) — no type checking.

@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="690" viewBox="0 0 1240 690">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4b5563"/></marker>
+  </defs>
+  <style>
+    text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2937; }
+    .title { font-size: 28px; font-weight: 700; fill: #111827; }
+    .sub { font-size: 15px; fill: #6b7280; }
+    .f { font-size: 18px; font-weight: 700; }
+    .b { font-size: 14px; fill: #374151; }
+    .ap { font-size: 13px; fill: #374151; }
+    .apl { font-weight: 700; fill: #1d6f42; }
+    .n { font-size: 15px; font-weight: 700; fill: #ffffff; }
+    .lbl { font-size: 13px; fill: #6b7280; }
+    .red { font-size: 13px; font-weight: 700; fill: #c0392b; }
+    .blue { fill: #e8f1fb; stroke: #3b82c4; stroke-width: 2; }
+    .purple { fill: #f1eafb; stroke: #8b5cc9; stroke-width: 2; }
+    .orange { fill: #fff1e0; stroke: #d97706; stroke-width: 2; }
+    .green { fill: #e6f5ec; stroke: #2e9e5b; stroke-width: 2; }
+    .pill { fill: #fdecec; stroke: #d64545; stroke-width: 2; }
+    .dot { fill: #1f2937; }
+    .ln { stroke: #4b5563; stroke-width: 2; fill: none; }
+    .lr { stroke: #d64545; stroke-width: 2; fill: none; }
+  </style>
+
+  <rect width="1240" height="690" fill="#fffdf6"/>
+
+  <text x="620" y="44" text-anchor="middle" class="title">Mazdor — what happens when you give it a task</text>
+  <text x="620" y="70" text-anchor="middle" class="sub">Follow the numbers. Each box is a file (or the LLM). "Applied" = the technique used there.</text>
+
+  <!-- Row 1: left to right -->
+  <rect class="blue" x="40" y="105" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="66" cy="133" r="15"/><text x="66" y="139" text-anchor="middle" class="n">1</text>
+  <text x="90" y="139" class="f">tui.py</text>
+  <text x="60" y="167" class="b">you type a task</text>
+  <text x="60" y="203" class="ap"><tspan class="apl">Applied: </tspan>Rich + prompt_toolkit</text>
+
+  <rect class="blue" x="340" y="105" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="366" cy="133" r="15"/><text x="366" y="139" text-anchor="middle" class="n">2</text>
+  <text x="390" y="139" class="f">main.py</text>
+  <text x="360" y="167" class="b">the loop receives it</text>
+  <text x="360" y="203" class="ap"><tspan class="apl">Applied: </tspan>async loop, live steering</text>
+
+  <rect class="blue" x="640" y="105" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="666" cy="133" r="15"/><text x="666" y="139" text-anchor="middle" class="n">3</text>
+  <text x="690" y="139" class="f">context.py</text>
+  <text x="660" y="167" class="b">shrinks old history if big</text>
+  <text x="660" y="203" class="ap"><tspan class="apl">Applied: </tspan>summarization (40% / 70%)</text>
+
+  <rect class="blue" x="940" y="105" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="966" cy="133" r="15"/><text x="966" y="139" text-anchor="middle" class="n">4</text>
+  <text x="990" y="139" class="f">agent_setup.py</text>
+  <text x="960" y="165" class="b">builds the prompt: rules,</text>
+  <text x="960" y="183" class="b">memory and skills</text>
+  <text x="960" y="203" class="ap"><tspan class="apl">Applied: </tspan>layered dynamic prompt</text>
+
+  <line class="ln" x1="300" y1="160" x2="340" y2="160" marker-end="url(#a)"/>
+  <line class="ln" x1="600" y1="160" x2="640" y2="160" marker-end="url(#a)"/>
+  <line class="ln" x1="900" y1="160" x2="940" y2="160" marker-end="url(#a)"/>
+  <line class="ln" x1="1070" y1="215" x2="1070" y2="290" marker-end="url(#a)"/>
+
+  <!-- Row 2: right to left -->
+  <rect class="purple" x="940" y="290" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="966" cy="318" r="15"/><text x="966" y="324" text-anchor="middle" class="n">5</text>
+  <text x="990" y="324" class="f">LLM</text>
+  <text x="960" y="350" class="b">answers, or asks for a tool</text>
+  <text x="960" y="388" class="ap"><tspan class="apl">Applied: </tspan>one config, any provider</text>
+
+  <rect class="blue" x="640" y="290" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="666" cy="318" r="15"/><text x="666" y="324" text-anchor="middle" class="n">6</text>
+  <text x="690" y="324" class="f">tools.py</text>
+  <text x="660" y="352" class="b">runs the tool it asked for</text>
+  <text x="660" y="388" class="ap"><tspan class="apl">Applied: </tspan>path fence, blocklist</text>
+
+  <rect class="orange" x="340" y="290" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="366" cy="318" r="15"/><text x="366" y="324" text-anchor="middle" class="n">7</text>
+  <text x="390" y="324" class="f">executors.py</text>
+  <text x="360" y="352" class="b">bash goes through this seam</text>
+  <text x="360" y="388" class="ap"><tspan class="apl">Applied: </tspan>local / docker swap</text>
+
+  <rect class="orange" x="40" y="290" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="66" cy="318" r="15"/><text x="66" y="324" text-anchor="middle" class="n">8</text>
+  <text x="90" y="324" class="f">Docker container</text>
+  <text x="60" y="352" class="b">runs it, sealed off from your PC</text>
+  <text x="60" y="388" class="ap"><tspan class="apl">Applied: </tspan>container sandbox</text>
+
+  <line class="ln" x1="940" y1="345" x2="900" y2="345" marker-end="url(#a)"/>
+  <text x="920" y="282" text-anchor="middle" class="lbl">tool call</text>
+  <line class="ln" x1="640" y1="345" x2="600" y2="345" marker-end="url(#a)"/>
+  <text x="620" y="282" text-anchor="middle" class="lbl">bash only</text>
+  <line class="ln" x1="340" y1="345" x2="300" y2="345" marker-end="url(#a)"/>
+  <line class="ln" x1="170" y1="400" x2="170" y2="475" marker-end="url(#a)"/>
+
+  <!-- risky command callout under tools.py -->
+  <line class="lr" x1="770" y1="400" x2="770" y2="414"/>
+  <rect class="pill" x="640" y="414" width="260" height="46" rx="8"/>
+  <text x="654" y="433" class="red">risky command: tui.py asks you</text>
+  <text x="654" y="451" class="red">Allow? [y/N] before it runs</text>
+
+  <text x="940" y="426" class="lbl">The tool result goes back to the LLM.</text>
+  <text x="940" y="446" class="lbl">This repeats until it answers in text.</text>
+
+  <!-- Row 3: left to right -->
+  <rect class="blue" x="40" y="475" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="66" cy="503" r="15"/><text x="66" y="509" text-anchor="middle" class="n">9</text>
+  <text x="90" y="509" class="f">main.py</text>
+  <text x="60" y="537" class="b">gets the final answer</text>
+  <text x="60" y="573" class="ap"><tspan class="apl">Applied: </tspan>reset history on error</text>
+
+  <rect class="green" x="340" y="475" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="366" cy="503" r="15"/><text x="366" y="509" text-anchor="middle" class="n">10</text>
+  <text x="390" y="509" class="f">session.py</text>
+  <text x="360" y="537" class="b">saves the turn to a log</text>
+  <text x="360" y="573" class="ap"><tspan class="apl">Applied: </tspan>JSONL black-box log</text>
+
+  <rect class="blue" x="640" y="475" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="666" cy="503" r="15"/><text x="666" y="509" text-anchor="middle" class="n">11</text>
+  <text x="690" y="509" class="f">tui.py</text>
+  <text x="660" y="537" class="b">shows you the answer</text>
+  <text x="660" y="573" class="ap"><tspan class="apl">Applied: </tspan>markdown rendering</text>
+
+  <rect class="green" x="940" y="475" width="260" height="110" rx="10"/>
+  <circle class="dot" cx="966" cy="503" r="15"/><text x="966" y="509" text-anchor="middle" class="n">12</text>
+  <text x="990" y="509" class="f">memory.py</text>
+  <text x="960" y="537" class="b">on exit: saves a summary</text>
+  <text x="960" y="573" class="ap"><tspan class="apl">Applied: </tspan>LLM summary + dedupe</text>
+
+  <line class="ln" x1="300" y1="530" x2="340" y2="530" marker-end="url(#a)"/>
+  <line class="ln" x1="600" y1="530" x2="640" y2="530" marker-end="url(#a)"/>
+  <line class="ln" x1="900" y1="530" x2="940" y2="530" marker-end="url(#a)"/>
+
+  <text x="620" y="624" text-anchor="middle" class="lbl">Evals and headless runs skip the TUI: run_evals.py → headless.py → the same agent and tools,</text>
+  <text x="620" y="646" text-anchor="middle" class="lbl">with no human (risky commands are denied automatically).</text>
+</svg>
